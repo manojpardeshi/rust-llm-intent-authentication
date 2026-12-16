@@ -161,6 +161,67 @@ endpoint is stateless.
 - [x] `rust-toolchain.toml` and a declared MSRV (`rust-version = "1.89"`, the highest any dependency declares; verified only by the CI `msrv` job).
 - [x] Dockerfile for `intent-server` (not built locally; built by the CI `docker` job).
 
+## 5. Follow-up review of the design-gap fixes (2026-11-11)
+
+Reviewed at `dbfd360`. Sections 2.1 and 2.3 were exercised against a local
+server; the LLM path in 2.2 was checked by reading code and mock tests only.
+
+### 5.1 Stricter LLM answer could launder trust
+
+- [x] Fixed. Before, when the LLM named a stricter category than the rule,
+  `HybridClassifier` returned the LLM's whole intent (category, free-text
+  action, confidence) labelled `hybrid`. A `read_data` rule match at 0.6,
+  denied by `min_confidence`, became an allowed `write_data` intent at 0.95,
+  and the LLM-chosen action dodged action-based deny/step-up rules. Now that
+  branch returns the LLM's category with the rule's action and resource, the
+  lower of the two confidences, and source `llm`, so
+  `sources = ["rules", "hybrid"]` refuses it. Tests:
+  `disagreement_takes_stricter_category`, `stricter_llm_cannot_launder_trust`
+  (`crates/intent-classify/src/hybrid.rs`).
+
+### 5.2 Batch audit intent did not match the decision
+
+- [x] Fixed. The intent reported for a multi-call request was the strictest
+  call's, even when another call drove the decision (`delete_records` +
+  `send_email` logged action `send_email` with decision deny).
+  `combine_per_call` now picks the intent among the denied calls for a deny,
+  the step-up calls for a step-up, and all calls for an allow. Tests:
+  `batch_intent_comes_from_denied_call`, `batch_intent_comes_from_step_up_call`
+  and the all-allow case (`crates/intent-core/src/lib.rs`).
+
+### 5.3 Stricter LLM answer could turn a deny into a step-up
+
+- [x] Fixed. Found by running the hybrid path against a live model
+  (Haiku 5.5): a rule match denied on `min_confidence` (`read_data` at 0.6)
+  became a step-up when the LLM answered `admin_config`, because the step-up
+  rule has no `sources` or `min_confidence`. `IntentClassifier` now has
+  `classify_with_baseline`; `HybridClassifier` reports the rule result as
+  the baseline whenever the LLM replaces its category, and `Evaluator`
+  evaluates policy for both and keeps the stricter decision (deny over
+  step-up over allow), per call. The reported intent is still the final one;
+  the reason comes from whichever decision won. Tests:
+  `baseline_decision_is_a_floor`,
+  `baseline_floor_applies_to_each_call_of_a_batch` (`intent-core`),
+  `stricter_llm_reports_rule_result_as_baseline` (`intent-classify`).
+  Re-run live: the same request is now denied. Not covered: when rules say
+  `unknown` there is no baseline, so an LLM-only intent is still limited
+  only by `sources`.
+
+### 5.4 Still open: protections are opt-in
+
+Left unchanged because flipping them alters behaviour for existing
+deployments.
+
+- [ ] `require_subject_binding` defaults to false, so a key with no entry in
+  `subject_bindings` can still assert any subject.
+- [ ] `verify_single_use` defaults to false, is in-memory per process, and is
+  separate from a gateway's own `intent-verifier` replay store.
+- [ ] A key holder who can get tokens issued can fill the replay store and
+  force 503s until entries expire; `rate_limit` is off by default, so enable
+  the two together.
+- [ ] The example `read_data` allow has no `sources` restriction, so an
+  unlisted tool the LLM calls a read still earns `data:read`.
+
 ## Suggested order
 
 1. 1.1 batching bypass
