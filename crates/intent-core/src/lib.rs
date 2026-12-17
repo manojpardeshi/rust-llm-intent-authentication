@@ -201,6 +201,20 @@ pub struct IssuedToken {
 #[async_trait]
 pub trait IntentClassifier: Send + Sync {
     async fn classify(&self, request: &IntentRequest) -> Result<Intent>;
+
+    /// Classifies and also reports a *baseline* intent, if the classifier has
+    /// one: what its trusted, deterministic stage concluded before a less
+    /// trusted stage (an LLM reading attacker-influenced text) changed the
+    /// answer. [`Evaluator`] decides policy for both and keeps the stricter
+    /// decision, so the less trusted stage can never soften an outcome.
+    ///
+    /// The default has no baseline.
+    async fn classify_with_baseline(
+        &self,
+        request: &IntentRequest,
+    ) -> Result<(Intent, Option<Intent>)> {
+        Ok((self.classify(request).await?, None))
+    }
 }
 
 pub trait PolicyEngine: Send + Sync {
@@ -248,17 +262,33 @@ impl Evaluator {
         }
     }
 
+    /// Classifies one request and applies policy. When the classifier reports
+    /// a baseline intent (see [`IntentClassifier::classify_with_baseline`]),
+    /// policy is evaluated for it too and the stricter decision is kept: a
+    /// deny stays a deny and a step-up is never relaxed to an allow, whatever
+    /// the less trusted stage answered.
+    async fn classify_and_decide(&self, request: &IntentRequest) -> Result<(Intent, Decision)> {
+        let (intent, baseline) = self.classifier.classify_with_baseline(request).await?;
+        let decision = self.policy.decide(request, &intent);
+        let decision = match baseline {
+            Some(b) => stricter_decision(decision, self.policy.decide(request, &b)),
+            None => decision,
+        };
+        Ok((intent, decision))
+    }
+
     /// Runs the pipeline. A request with several tool calls is classified and
     /// decided once per call (each call's sub-request keeps the full message
     /// history, so injection checks still see everything), and the results
     /// are combined by [`combine_decisions`]. Policy therefore sees every
     /// call's action, and a batch can never be less restricted than its
-    /// strictest call.
+    /// strictest call. The reported intent of a batch comes from a call whose
+    /// own decision matches the combined one (a denied call for a deny, a
+    /// step-up call for a step-up), so it explains the decision; its
+    /// confidence is the lowest across all calls.
     pub async fn evaluate(&self, request: &IntentRequest) -> Result<Evaluation> {
         let (intent, decision) = if request.tool_calls.len() <= 1 {
-            let intent = self.classifier.classify(request).await?;
-            let decision = self.policy.decide(request, &intent);
-            (intent, decision)
+            self.classify_and_decide(request).await?
         } else {
             let mut results = Vec::with_capacity(request.tool_calls.len());
             for call in &request.tool_calls {
@@ -266,8 +296,7 @@ impl Evaluator {
                     tool_calls: vec![call.clone()],
                     ..request.clone()
                 };
-                let intent = self.classifier.classify(&sub).await?;
-                let decision = self.policy.decide(&sub, &intent);
+                let (intent, decision) = self.classify_and_decide(&sub).await?;
                 results.push((call.name.as_str(), intent, decision));
             }
             combine_per_call(results)
@@ -281,6 +310,23 @@ impl Evaluator {
             decision,
             token,
         })
+    }
+}
+
+/// Returns `floor` when it is stricter than `decision` (deny over step-up
+/// over allow), otherwise `decision`.
+fn stricter_decision(decision: Decision, floor: Decision) -> Decision {
+    fn rank(d: &Decision) -> u8 {
+        match d {
+            Decision::Allow { .. } => 0,
+            Decision::StepUp { .. } => 1,
+            Decision::Deny { .. } => 2,
+        }
+    }
+    if rank(&floor) > rank(&decision) {
+        floor
+    } else {
+        decision
     }
 }
 
@@ -327,8 +373,12 @@ pub fn combine_decisions<'a>(
     }
 }
 
-/// Picks the reported intent for a batch (strictest category, first such
-/// call, lowest confidence across calls) and combines the decisions.
+/// Combines the decisions and picks the reported intent for a batch. The
+/// intent comes from a call that determined the combined decision: among the
+/// denied calls if the result is a deny, among the step-up calls if it is a
+/// step-up, among all calls if it is an allow. Within that group the strictest
+/// category wins (first such call). The reported confidence is the lowest
+/// across all calls (NaN counts as lowest).
 fn combine_per_call(results: Vec<(&str, Intent, Decision)>) -> (Intent, Decision) {
     let decision = combine_decisions(results.iter().map(|(n, _, d)| (*n, d)));
     let min_confidence =
@@ -339,8 +389,14 @@ fn combine_per_call(results: Vec<(&str, Intent, Decision)>) -> (Intent, Decision
                 f32::INFINITY,
                 |a, b| if b.is_nan() || b < a { b } else { a },
             );
+    let drove = |d: &Decision| match &decision {
+        Decision::Deny { .. } => matches!(d, Decision::Deny { .. }),
+        Decision::StepUp { .. } => matches!(d, Decision::StepUp { .. }),
+        Decision::Allow { .. } => true,
+    };
     let mut intent = results
         .iter()
+        .filter(|(_, _, d)| drove(d))
         .map(|(_, i, _)| i)
         .fold(None::<&Intent>, |best, i| match best {
             Some(b) if b.category.restrictiveness() >= i.category.restrictiveness() => Some(b),
@@ -530,6 +586,120 @@ mod tests {
         }
     }
 
+    /// Reports `final_` as the intent and `baseline` as the trusted-stage result.
+    struct BaselineClassifier {
+        final_: IntentCategory,
+        baseline: IntentCategory,
+    }
+
+    #[async_trait]
+    impl IntentClassifier for BaselineClassifier {
+        async fn classify(&self, _: &IntentRequest) -> Result<Intent> {
+            Ok(intent_of(self.final_, "final", 1.0))
+        }
+
+        async fn classify_with_baseline(
+            &self,
+            _: &IntentRequest,
+        ) -> Result<(Intent, Option<Intent>)> {
+            Ok((
+                intent_of(self.final_, "final", 1.0),
+                Some(intent_of(self.baseline, "baseline", 1.0)),
+            ))
+        }
+    }
+
+    /// ReadData allows, AdminConfig steps up, everything else denies.
+    struct Tiered;
+
+    impl PolicyEngine for Tiered {
+        fn decide(&self, _: &IntentRequest, intent: &Intent) -> Decision {
+            match intent.category {
+                IntentCategory::ReadData => allow_d(),
+                IntentCategory::AdminConfig => Decision::StepUp {
+                    reason: format!("approve {}", intent.action),
+                },
+                _ => Decision::Deny {
+                    reason: format!("deny {}", intent.action),
+                },
+            }
+        }
+    }
+
+    async fn eval_with_baseline(final_: IntentCategory, baseline: IntentCategory) -> Evaluation {
+        Evaluator::new(
+            Arc::new(BaselineClassifier { final_, baseline }),
+            Arc::new(Tiered),
+            Arc::new(StubIssuer),
+        )
+        .evaluate(&empty_request())
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn baseline_decision_is_a_floor() {
+        use IntentCategory::*;
+        // Baseline denies, final would step up: the deny stands.
+        let e = eval_with_baseline(AdminConfig, WriteData).await;
+        assert_eq!(
+            e.decision,
+            Decision::Deny {
+                reason: "deny baseline".into()
+            }
+        );
+        assert_eq!(e.intent.category, AdminConfig);
+        assert!(e.token.is_none());
+
+        // Baseline steps up, final would allow: no token.
+        let e = eval_with_baseline(ReadData, AdminConfig).await;
+        assert!(matches!(e.decision, Decision::StepUp { .. }));
+        assert!(e.token.is_none());
+
+        // Baseline allows, final is stricter: the final decision is kept.
+        let e = eval_with_baseline(AdminConfig, ReadData).await;
+        assert_eq!(
+            e.decision,
+            Decision::StepUp {
+                reason: "approve final".into()
+            }
+        );
+        let e = eval_with_baseline(WriteData, ReadData).await;
+        assert!(matches!(e.decision, Decision::Deny { .. }));
+
+        // Both allow: token issued.
+        let e = eval_with_baseline(ReadData, ReadData).await;
+        assert!(e.token.is_some());
+    }
+
+    #[tokio::test]
+    async fn baseline_floor_applies_to_each_call_of_a_batch() {
+        use IntentCategory::*;
+        let mut req = empty_request();
+        req.tool_calls = vec![
+            ToolCall {
+                name: "a".into(),
+                arguments: json!({}),
+            },
+            ToolCall {
+                name: "b".into(),
+                arguments: json!({}),
+            },
+        ];
+        let e = Evaluator::new(
+            Arc::new(BaselineClassifier {
+                final_: AdminConfig,
+                baseline: WriteData,
+            }),
+            Arc::new(Tiered),
+            Arc::new(StubIssuer),
+        )
+        .evaluate(&req)
+        .await
+        .unwrap();
+        assert!(matches!(e.decision, Decision::Deny { .. }));
+    }
+
     #[tokio::test]
     async fn evaluator_issues_only_on_allow() {
         let allowed = evaluator(IntentCategory::ReadData)
@@ -627,6 +797,98 @@ mod tests {
             combine_decisions(std::iter::empty()),
             Decision::Deny { .. }
         ));
+    }
+
+    fn intent_of(category: IntentCategory, action: &str, confidence: f32) -> Intent {
+        Intent {
+            category,
+            action: action.into(),
+            resource: None,
+            confidence,
+            source: ClassifierSource::Rules,
+        }
+    }
+
+    fn allow_d() -> Decision {
+        Decision::Allow {
+            scopes: vec!["s".into()],
+            ttl: Duration::from_secs(60),
+        }
+    }
+
+    #[test]
+    fn batch_intent_comes_from_denied_call() {
+        let (intent, decision) = combine_per_call(vec![
+            (
+                "delete_records",
+                intent_of(IntentCategory::WriteData, "delete_records", 0.9),
+                Decision::Deny {
+                    reason: "deletes are never automated".into(),
+                },
+            ),
+            (
+                "send_email",
+                intent_of(IntentCategory::SendMessage, "send_email", 0.6),
+                allow_d(),
+            ),
+        ]);
+        assert!(matches!(decision, Decision::Deny { .. }));
+        assert_eq!(intent.action, "delete_records");
+        assert_eq!(intent.category, IntentCategory::WriteData);
+        assert_eq!(intent.confidence, 0.6);
+    }
+
+    #[test]
+    fn batch_intent_comes_from_step_up_call() {
+        let (intent, decision) = combine_per_call(vec![
+            (
+                "send_email",
+                intent_of(IntentCategory::Financial, "send_email", 0.8),
+                allow_d(),
+            ),
+            (
+                "run_sql",
+                intent_of(IntentCategory::ExecuteCode, "run_sql", 0.7),
+                Decision::StepUp {
+                    reason: "ask".into(),
+                },
+            ),
+            (
+                "other",
+                intent_of(IntentCategory::AdminConfig, "other", f32::NAN),
+                Decision::StepUp {
+                    reason: "ask".into(),
+                },
+            ),
+        ]);
+        assert!(matches!(decision, Decision::StepUp { .. }));
+        // Strictest among the step-up calls only; Financial (allowed) is ignored.
+        assert_eq!(intent.action, "other");
+        assert!(intent.confidence.is_nan());
+    }
+
+    #[test]
+    fn batch_intent_all_allow_is_strictest_first_call() {
+        let (intent, decision) = combine_per_call(vec![
+            (
+                "a",
+                intent_of(IntentCategory::SendMessage, "a", 0.9),
+                allow_d(),
+            ),
+            (
+                "b",
+                intent_of(IntentCategory::SendMessage, "b", 0.5),
+                allow_d(),
+            ),
+            (
+                "c",
+                intent_of(IntentCategory::ReadData, "c", 0.7),
+                allow_d(),
+            ),
+        ]);
+        assert!(matches!(decision, Decision::Allow { .. }));
+        assert_eq!(intent.action, "a");
+        assert_eq!(intent.confidence, 0.5);
     }
 
     #[test]
