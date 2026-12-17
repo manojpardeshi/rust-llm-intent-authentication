@@ -3,6 +3,7 @@ fuzz/target
 fuzz/corpus
 fuzz/artifacts
 .git
-*.key.json
+**/*.key.json
+deploy
 jwks.json
 eval.json

@@ -10,6 +10,9 @@
 category = "read_data"
 decision = "allow"
 scopes = ["data:read"]
+# Only rule-derived intents (optionally LLM-confirmed) may earn a token. Without
+# this, any unlisted tool that the LLM calls a read would get data:read.
+sources = ["rules", "hybrid"]
 ttl_secs = 120
 min_confidence = 0.7
 
@@ -29,7 +32,6 @@ reason = "schema/data changes need approval"
 category = "write_data"
 decision = "allow"
 scopes = ["data:write"]
-# Only rule-derived intents (optionally LLM-confirmed) may earn write tokens.
 sources = ["rules", "hybrid"]
 ttl_secs = 60
 min_confidence = 0.9

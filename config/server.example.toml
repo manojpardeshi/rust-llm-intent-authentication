@@ -1,5 +1,10 @@
 # intent-server configuration. Run with: intent-server --config config/server.example.toml
 #
+# This file suits local development. It expects the README's demo key:
+#   INTENT_API_KEYS="dev-key-123"
+# To deploy, start from server.production.toml, which also turns on the
+# protections that are off by default.
+#
 # API keys are NOT configured here (unknown fields are rejected). Provide them
 # via the environment as a comma-separated list; only SHA-256 digests are kept:
 #   INTENT_API_KEYS="key-one,key-two"
@@ -59,28 +64,6 @@ watch = false
 #      are then rejected (unknown_key). The server never needs the old private
 #      key, so archive or destroy old-2026-11.key.json as you see fit.
 
-# --- Rate limiting -------------------------------------------------------
-# Optional token bucket for /v1/evaluate and /v1/verify only, applied after
-# authentication (401s never consume a bucket). Keyed by API key when
-# authenticated, otherwise by client IP. Exceeding it returns 429
-# {"error":"rate_limited"} with a Retry-After header. Both values must be > 0.
-# Absent = disabled.
-# [rate_limit]
-# per_second = 20
-# burst = 40
-
-# --- Subject binding -----------------------------------------------------
-# By default the `subject` in a request body is whatever the caller says.
-# Bind API keys to the subjects they may request, keyed by the key's hex
-# SHA-256 (so no secret lives here):
-#   printf %s 'the-api-key' | shasum -a 256
-# A bound key gets 403 {"error":"subject_not_allowed"} for other subjects.
-# require_subject_binding = true also rejects keys that have no entry.
-# Every listed digest must match a key in INTENT_API_KEYS. Not reloadable.
-# require_subject_binding = false
-# [subject_bindings]
-# "8d50189b762a2ceb6ce62f175bdeed3b98da57133c8486a27d65fd5c8ece164f" = ["user-*"]
-
 # --- /v1/verify replay protection ----------------------------------------
 # /v1/verify is stateless by default: the same token verifies until it
 # expires. With verify_single_use = true, the first successful verification
@@ -94,3 +77,27 @@ watch = false
 # /metrics is public by default (intended for a private network). Set this to
 # require an API key for it as well.
 # metrics_require_auth = false
+
+# --- Rate limiting -------------------------------------------------------
+# Token bucket for /v1/evaluate and /v1/verify only, applied after
+# authentication (401s never consume a bucket). Keyed by API key when
+# authenticated, otherwise by client IP. Exceeding it returns 429
+# {"error":"rate_limited"} with a Retry-After header. Both values must be > 0.
+# Absent = the values below. To disable, put `rate_limit = false` above the first
+# [table] in this file.
+[rate_limit]
+per_second = 20
+burst = 40
+
+# --- Subject binding -----------------------------------------------------
+# Which subjects each API key may request, keyed by the key's hex SHA-256 (so no
+# secret lives here):
+#   printf %s 'the-api-key' | shasum -a 256
+# /v1/evaluate returns 403 {"error":"subject_not_allowed"} for any other
+# subject, and for keys with no entry. Keys that only call /v1/verify need no
+# entry. To let unlisted keys request any subject, put
+# `require_subject_binding = false` above the first [table] in this file.
+# Every listed digest must match a key in INTENT_API_KEYS. Not reloadable.
+[subject_bindings]
+# dev-key-123
+"0f11c9ecaecabe613512ae472855ae9cb7d9639bc8c3fe85e0357efbf4739cd4" = ["user-*"]

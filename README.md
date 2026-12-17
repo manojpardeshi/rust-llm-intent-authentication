@@ -62,7 +62,8 @@ this subject, within the last few minutes.* Specifically:
   are heuristics, and policy can only be as good as the intent it is given.
   Write rules as allow-lists (see the `run_sql` rules in
   `config/rules.example.toml`), keep `min_confidence` meaningful, and use
-  `sources = ["rules", "hybrid"]` on sensitive allows.
+  `sources = ["rules", "hybrid"]` on every allow, as the example policy does.
+  `intent lint` and the server (when `llm = true`) warn about allows without it.
 - **Not guaranteed:** who the end user is. `subject` comes from the caller.
   Bind API keys to the subjects they may request with `subject_bindings` in
   the server config.
@@ -159,7 +160,9 @@ curl -s localhost:8080/v1/evaluate \
 
 API keys are passed as `Authorization: Bearer <key>` or `x-api-key: <key>` and
 are configured only via the `INTENT_API_KEYS` environment variable
-(comma-separated; only their SHA-256 digests are kept in memory).
+(comma-separated; only their SHA-256 digests are kept in memory). Each key may
+only request the subjects bound to it: the example config binds `dev-key-123` to
+`user-*`. To use another key, replace its digest under `[subject_bindings]`.
 
 An `IntentRequest` looks like:
 
@@ -188,6 +191,9 @@ allowed call, a tampered call (401), a replayed token (401), a missing token
 - [`config/server.example.toml`](config/server.example.toml): bind address,
   key and policy paths, issuer/audience, LLM fallback, body limit, hot reload,
   key rotation (with a step-by-step procedure), and rate limiting.
+- [`config/server.production.toml`](config/server.production.toml): start here
+  for a real deployment. Also turns on single-use verify and authenticated
+  metrics.
 - [`config/policy.example.toml`](config/policy.example.toml): policy rules.
 - [`config/rules.example.toml`](config/rules.example.toml): classifier rules.
 
@@ -201,6 +207,13 @@ leaves the previous configuration serving.
 
 ## Security notes
 
+- On by default: an API key can only request subjects listed for it in
+  `subject_bindings` (a key with no entry gets 403 from `/v1/evaluate`), and
+  each key is limited to 20 requests/s with a burst of 40. Opt out with
+  `require_subject_binding = false` and `rate_limit = false`.
+- Off by default: single-use verify and metrics authentication.
+- The server logs a warning at startup for each of these that is off (for
+  metrics, only when it listens on a non-loopback address).
 - Signing keys are never logged. Keep `*.key.json` out of version control.
 - Audit events (subject, intent, decision, `jti`, `req_hash`) go to the
   `intent::audit` tracing target. Raw prompts are not logged.
@@ -214,14 +227,22 @@ leaves the previous configuration serving.
 ## Docker
 
 ```sh
+mkdir -p deploy
+cp config/server.production.toml deploy/server.toml
+cp config/policy.example.toml deploy/policy.toml
+cp config/rules.example.toml deploy/rules.toml
+cargo run -p intent-cli -- keygen --out deploy/signing.key.json
+printf %s 'change-me' | shasum -a 256   # put this digest in [subject_bindings]
+
 docker build -t intent-server .
 docker run --rm -p 8080:8080 -e INTENT_API_KEYS=change-me \
   -v "$PWD/deploy:/etc/intent:ro" intent-server
 ```
 
-`deploy/` must hold `server.toml` (with `bind = "0.0.0.0:8080"` and paths under
-`/etc/intent`), the signing key, policy and rules. The image runs as non-root
-and drains in-flight requests on SIGTERM.
+The server refuses to start until the placeholder in `[subject_bindings]` is
+replaced with the digest of a key in `INTENT_API_KEYS`. The container runs as a
+non-root user, which must be able to read the signing key (`keygen` creates it
+readable by its owner only). It drains in-flight requests on SIGTERM.
 
 ## Development
 

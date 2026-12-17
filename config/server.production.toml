@@ -1,0 +1,48 @@
+# Hardened starting point for a real deployment: every optional protection is
+# on, including those that are on by default. See server.example.toml for what each setting does and how to rotate keys.
+#
+# Paths match the container image, which reads /etc/intent/server.toml.
+# API keys come from the environment only: INTENT_API_KEYS="key-one,key-two"
+#
+# This file does not start as shipped: replace the placeholder under
+# [subject_bindings] first.
+
+bind = "0.0.0.0:8080"
+key_path = "/etc/intent/signing.key.json"
+policy_path = "/etc/intent/policy.toml"
+rules_path = "/etc/intent/rules.toml"
+
+# Must match what your gateways check. Use values unique to this deployment so
+# that a token from another environment is never accepted here.
+issuer = "intent-server"
+audience = "tool-gateway"
+
+allow_unauthenticated = false
+metrics_require_auth = true
+
+# A key with no entry in [subject_bindings] is refused.
+require_subject_binding = true
+
+# /v1/verify accepts each token once. The store is in memory and per process,
+# so run a single instance (or verify in gateways that share a ReplayStore).
+# When it is full, /v1/verify fails closed with 503.
+#
+# Sizing: every successful verification holds an entry until the token expires
+# (300 s at most). One key at the rate limit below adds up to 20 * 300 = 6000
+# entries, so 100000 covers about 16 keys running flat out.
+verify_single_use = true
+verify_replay_capacity = 100000
+
+# Off unless you need it. If you turn it on, keep sources = ["rules", "hybrid"]
+# on every allow rule in the policy; the server warns about rules without it.
+llm = false
+
+# Per API key, for /v1/evaluate and /v1/verify.
+[rate_limit]
+per_second = 20
+burst = 40
+
+# Hex SHA-256 of each API key = the subjects it may request. Compute one with:
+#   printf %s 'the-api-key' | shasum -a 256
+[subject_bindings]
+"REPLACE_WITH_SHA256_OF_API_KEY" = ["user-*"]

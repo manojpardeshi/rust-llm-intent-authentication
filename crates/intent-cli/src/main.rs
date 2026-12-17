@@ -184,6 +184,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if let Some(p) = policy {
                 let parsed = Policy::from_path(&p).with_context(|| format!("{}", p.display()))?;
                 eprintln!("{}: ok ({} rules)", p.display(), parsed.rules.len());
+                for n in parsed.llm_only_allow_rules() {
+                    eprintln!(
+                        "warning: rule {n} allows intents that only the LLM produced; \
+                         consider sources = [\"rules\", \"hybrid\"]"
+                    );
+                }
             }
             if let Some(r) = rules {
                 RuleClassifier::from_path(&r).with_context(|| format!("{}", r.display()))?;

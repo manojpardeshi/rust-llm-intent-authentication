@@ -207,20 +207,31 @@ server; the LLM path in 2.2 was checked by reading code and mock tests only.
   `unknown` there is no baseline, so an LLM-only intent is still limited
   only by `sources`.
 
-### 5.4 Still open: protections are opt-in
+### 5.4 Protections were opt-in
 
-Left unchanged because flipping them alters behaviour for existing
-deployments.
+Changed before the first release. The server logs a startup warning for each
+protection that is off (`ServerConfig::security_warnings`), and
+`config/server.production.toml` turns them all on.
 
-- [ ] `require_subject_binding` defaults to false, so a key with no entry in
-  `subject_bindings` can still assert any subject.
-- [ ] `verify_single_use` defaults to false, is in-memory per process, and is
-  separate from a gateway's own `intent-verifier` replay store.
-- [ ] A key holder who can get tokens issued can fill the replay store and
-  force 503s until entries expire; `rate_limit` is off by default, so enable
-  the two together.
-- [ ] The example `read_data` allow has no `sources` restriction, so an
-  unlisted tool the LLM calls a read still earns `data:read`.
+- [x] `require_subject_binding` defaulted to false, so a key with no entry in
+  `subject_bindings` could assert any subject. Now on by default (except in
+  `allow_unauthenticated` mode, which has no keys to bind). **Breaking:** configs
+  without bindings get 403 from `/v1/evaluate` until they add them or set
+  `require_subject_binding = false`; the server warns at startup if no key is
+  bound. Test: `binding_and_rate_limit_are_on_by_default`.
+- [x] A key holder who can get tokens issued could fill the replay store and
+  force 503s until entries expire, because `rate_limit` was off by default. Now
+  20/s with a burst of 40 per key; `rate_limit = false` disables it.
+  **Breaking** for a client that exceeds that rate.
+- [ ] `verify_single_use` still defaults to false, deliberately: it is in-memory
+  per process, so it would be wrong behind several instances, and it is separate
+  from a gateway's own `intent-verifier` replay store.
+- [x] The example `read_data` allow had no `sources` restriction, so an
+  unlisted tool the LLM called a read still earned `data:read`. It now requires
+  `["rules", "hybrid"]`. `intent lint`, and the server when `llm = true`, warn
+  about any allow rule that an LLM-only intent can satisfy. Tests:
+  `example_policy_has_no_llm_only_allows`, `llm_only_allow_rules_are_reported`
+  (`crates/intent-policy/src/lib.rs`).
 
 ## Suggested order
 
