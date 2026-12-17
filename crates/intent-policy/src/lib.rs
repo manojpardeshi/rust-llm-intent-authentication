@@ -95,6 +95,23 @@ impl Policy {
         Self::from_toml_str(&std::fs::read_to_string(path)?)
     }
 
+    /// 1-based numbers of the allow rules that an intent taken only from the
+    /// LLM can satisfy, because `sources` is omitted or lists `llm`. Valid,
+    /// but worth a warning: the LLM reads attacker-influenced text.
+    pub fn llm_only_allow_rules(&self) -> Vec<usize> {
+        self.rules
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                r.decision == DecisionKind::Allow
+                    && r.sources
+                        .as_ref()
+                        .is_none_or(|s| s.contains(&ClassifierSource::Llm))
+            })
+            .map(|(i, _)| i + 1)
+            .collect()
+    }
+
     fn validate(&self) -> Result<(), PolicyError> {
         if self.default.decision == DecisionKind::Allow {
             return Err(PolicyError::Invalid(
@@ -337,6 +354,47 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn llm_only_allow_rules_are_reported() {
+        let p = Policy::from_toml_str(
+            r#"
+            [[rule]]
+            category = "read_data"
+            decision = "allow"
+            scopes = ["r"]
+
+            [[rule]]
+            category = "write_data"
+            decision = "allow"
+            scopes = ["w"]
+            sources = ["rules", "hybrid"]
+
+            [[rule]]
+            category = "send_message"
+            decision = "allow"
+            scopes = ["m"]
+            sources = ["llm"]
+
+            [[rule]]
+            category = "financial"
+            decision = "step_up"
+
+            [default]
+            decision = "deny"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(p.llm_only_allow_rules(), [1, 3]);
+    }
+
+    /// The shipped example must not let an LLM-only intent earn any token.
+    #[test]
+    fn example_policy_has_no_llm_only_allows() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/policy.example.toml");
+        let p = Policy::from_path(&path).unwrap();
+        assert!(p.llm_only_allow_rules().is_empty());
     }
 
     #[test]

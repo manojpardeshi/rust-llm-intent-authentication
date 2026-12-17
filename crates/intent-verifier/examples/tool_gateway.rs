@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use axum::routing::post;
 use axum::{Json, Router};
-use intent_server::{ApiKeys, AppState, ServerConfig, router};
+use intent_server::{ApiKeys, AppState, ServerConfig, api_key_digest, router};
 use intent_token::KeyPair;
 use intent_verifier::{
     InMemoryReplayStore, IntentLayer, RemoteJwksOptions, VerifiedIntent, VerifiedToolCalls,
@@ -60,7 +60,7 @@ async fn run() -> Result<bool, Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&dir)?;
     let key_path = dir.join("signing.key.json");
     KeyPair::generate()?.save(&key_path)?;
-    let config = ServerConfig::from_toml_str(&format!(
+    let mut config = ServerConfig::from_toml_str(&format!(
         "key_path = {:?}\npolicy_path = {:?}\nrules_path = {:?}\nllm = false",
         key_path,
         root.join("config/policy.example.toml"),
@@ -68,6 +68,10 @@ async fn run() -> Result<bool, Box<dyn std::error::Error>> {
     ))?;
     // Random-looking API key generated at runtime (a fresh key's public part).
     let api_key = KeyPair::generate()?.public_x();
+    // The agent holding this key may only ask for tokens for end users.
+    config
+        .subject_bindings
+        .insert(api_key_digest(&api_key), vec!["user-*".into()]);
     let state = AppState::from_config(&config, ApiKeys::from_keys([api_key.as_str()]), None)?;
     std::fs::remove_dir_all(&dir).ok();
 

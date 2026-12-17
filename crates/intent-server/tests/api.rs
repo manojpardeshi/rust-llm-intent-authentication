@@ -23,7 +23,13 @@ fn app(max_body: usize) -> Router {
     app_with(&format!("max_body_bytes = {max_body}"), KEY)
 }
 
+/// Keys may request any subject unless `extra` sets `require_subject_binding`.
 fn app_with(extra: &str, keys: &str) -> Router {
+    let extra = if extra.contains("require_subject_binding") {
+        extra.to_owned()
+    } else {
+        format!("require_subject_binding = false\n{extra}")
+    };
     let dir = std::env::temp_dir().join(format!("intent-server-test-{}", uuid_like()));
     std::fs::create_dir_all(&dir).unwrap();
     let key_path = dir.join("signing.key.json");
@@ -332,7 +338,7 @@ async fn subject_bindings_limit_which_subjects_a_key_may_request() {
         (s, b["error"].as_str()),
         (StatusCode::FORBIDDEN, Some("subject_not_allowed"))
     );
-    // Keys without a binding are unrestricted unless require_subject_binding.
+    // With require_subject_binding = false, unbound keys are unrestricted.
     let (s, _) = call(
         &app,
         post("/v1/evaluate", Some("unbound-key"), body("svc-admin")),
@@ -387,4 +393,103 @@ async fn metrics_can_require_auth() {
         .body(Body::empty())
         .unwrap();
     assert_eq!(call(&locked, req).await.0, StatusCode::OK);
+}
+
+/// The hardened config refuses to start until its placeholder is replaced,
+/// then runs with every optional protection on.
+#[tokio::test]
+async fn production_config_is_hardened() {
+    let text = read("config/server.production.toml");
+    let placeholder = "REPLACE_WITH_SHA256_OF_API_KEY";
+    let config = ServerConfig::from_toml_str(&text).unwrap();
+    let err = AppState::from_config(&config, ApiKeys::from_csv(KEY), None)
+        .err()
+        .expect("placeholder must not start");
+    assert!(err.to_string().contains(placeholder), "{err}");
+
+    let dir = std::env::temp_dir().join(format!("intent-server-test-{}", uuid_like()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut config =
+        ServerConfig::from_toml_str(&text.replace(placeholder, &sha256_hex(KEY))).unwrap();
+    config.key_path = dir.join("signing.key.json");
+    config.policy_path = root().join("config/policy.example.toml");
+    config.rules_path = root().join("config/rules.example.toml");
+    KeyPair::generate().unwrap().save(&config.key_path).unwrap();
+
+    let keys = ApiKeys::from_csv(&format!("{KEY},unbound-key"))
+        .with_subject_bindings(&config.subject_bindings, config.subject_binding_required())
+        .unwrap();
+    assert_eq!(config.security_warnings(&keys), Vec::<String>::new());
+
+    let state = AppState::from_config(&config, keys, Some(Metrics::new())).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let app = router(state);
+
+    let (s, ev) = evaluate(&app, "allow_read").await;
+    assert_eq!(s, StatusCode::OK);
+    let unbound = post(
+        "/v1/evaluate",
+        Some("unbound-key"),
+        read("examples/scenarios/allow_read.json"),
+    );
+    assert_eq!(call(&app, unbound).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        call(&app, get("/metrics")).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let verify = json!({
+        "token": ev["token"]["token"],
+        "tool_calls": tool_calls_of("allow_read"),
+    })
+    .to_string();
+    let (s, _) = call(&app, post("/v1/verify", Some(KEY), verify.clone())).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = call(&app, post("/v1/verify", Some(KEY), verify)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+/// A minimal config refuses keys without a binding, and rate limits.
+#[tokio::test]
+async fn binding_and_rate_limit_are_on_by_default() {
+    let dir = std::env::temp_dir().join(format!("intent-server-test-{}", uuid_like()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let key_path = dir.join("signing.key.json");
+    KeyPair::generate().unwrap().save(&key_path).unwrap();
+    let minimal = format!(
+        "key_path = {:?}\npolicy_path = {:?}\nrules_path = {:?}\n",
+        key_path,
+        root().join("config/policy.example.toml"),
+        root().join("config/rules.example.toml"),
+    );
+    let build = |extra: &str, keys: &str| {
+        let config = ServerConfig::from_toml_str(&format!("{minimal}{extra}")).unwrap();
+        AppState::from_config(&config, ApiKeys::from_csv(keys), None).map(router)
+    };
+
+    let app = build("", KEY).unwrap();
+    let (s, b) = evaluate(&app, "allow_read").await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("subject_not_allowed"))
+    );
+    // Far more than burst + refill, sent back to back.
+    let mut limited = false;
+    for _ in 0..2000 {
+        if evaluate(&app, "allow_read").await.0 == StatusCode::TOO_MANY_REQUESTS {
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited);
+
+    // Unauthenticated dev mode still starts, unless binding is asked for.
+    assert!(build("allow_unauthenticated = true", "").is_ok());
+    assert!(
+        build(
+            "allow_unauthenticated = true\nrequire_subject_binding = true",
+            ""
+        )
+        .is_err()
+    );
+    std::fs::remove_dir_all(&dir).ok();
 }

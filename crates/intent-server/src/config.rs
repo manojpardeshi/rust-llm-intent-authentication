@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq as _;
 
@@ -45,18 +45,24 @@ pub struct ServerConfig {
     /// Watch `policy_path` and `rules_path` and reload on change.
     #[serde(default)]
     pub watch: bool,
-    /// Per-client rate limit for /v1/evaluate and /v1/verify. Absent = off.
-    #[serde(default)]
+    /// Per-client rate limit for /v1/evaluate and /v1/verify. Absent =
+    /// [`RateLimitConfig::default`]; `rate_limit = false` turns it off (`None`).
+    #[serde(
+        default = "default_rate_limit",
+        deserialize_with = "deserialize_rate_limit"
+    )]
     pub rate_limit: Option<RateLimitConfig>,
     /// Subject patterns each API key may request, keyed by the hex SHA-256
     /// of the key (so no secret lives in this file). A key listed here gets
     /// 403 for any other `subject`.
     #[serde(default)]
     pub subject_bindings: BTreeMap<String, Vec<String>>,
-    /// Reject keys that have no entry in `subject_bindings` (403). Without
-    /// it, unbound keys may still request any subject.
+    /// Reject `/v1/evaluate` from keys that have no entry in
+    /// `subject_bindings` (403). When false, unbound keys may request any
+    /// subject. Absent = on whenever authentication is; see
+    /// [`subject_binding_required`](Self::subject_binding_required).
     #[serde(default)]
-    pub require_subject_binding: bool,
+    pub require_subject_binding: Option<bool>,
     /// Make `/v1/verify` single-use: the first successful verification of a
     /// token consumes its `jti`, later ones get 401 `replayed`. In-memory and
     /// per process. Off by default (the endpoint is stateless).
@@ -83,6 +89,39 @@ fn default_replay_capacity() -> usize {
 pub struct RateLimitConfig {
     pub per_second: u32,
     pub burst: u32,
+}
+
+impl Default for RateLimitConfig {
+    fn default() -> Self {
+        Self {
+            per_second: 20,
+            burst: 40,
+        }
+    }
+}
+
+fn default_rate_limit() -> Option<RateLimitConfig> {
+    Some(RateLimitConfig::default())
+}
+
+/// Accepts a `[rate_limit]` table, or a boolean: `false` disables the limit
+/// and `true` selects the default.
+fn deserialize_rate_limit<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<RateLimitConfig>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(
+        untagged,
+        expecting = "rate_limit must be false or a table with per_second and burst"
+    )]
+    enum Setting {
+        Enabled(bool),
+        Limits(RateLimitConfig),
+    }
+    Ok(match Setting::deserialize(d)? {
+        Setting::Enabled(on) => on.then(RateLimitConfig::default),
+        Setting::Limits(limits) => Some(limits),
+    })
 }
 
 impl RateLimitConfig {
@@ -125,6 +164,49 @@ impl ServerConfig {
         let text = std::fs::read_to_string(path)
             .map_err(|e| Error::Config(format!("reading {}: {e}", path.display())))?;
         Self::from_toml_str(&text)
+    }
+
+    /// Whether keys without a subject binding are refused. Defaults to true.
+    pub fn subject_binding_required(&self) -> bool {
+        self.require_subject_binding.unwrap_or(true)
+    }
+
+    /// Optional protections that are off in this config, one message each.
+    /// Logged at startup. `api_keys` must already carry its bindings.
+    pub fn security_warnings(&self, api_keys: &ApiKeys) -> Vec<String> {
+        let mut out = Vec::new();
+        // Without keys there is nothing to bind; that case has its own warning.
+        let unbound = api_keys.unbound_count();
+        if unbound > 0 && !self.subject_binding_required() {
+            out.push(format!(
+                "{unbound} API key(s) have no subject_bindings entry and may request tokens \
+                 for any subject; bind them and remove require_subject_binding = false"
+            ));
+        }
+        if self.rate_limit.is_none() {
+            out.push(if self.verify_single_use {
+                "rate_limit is off; one client can fill the replay store and make /v1/verify \
+                 return 503 until tokens expire"
+                    .into()
+            } else {
+                "rate_limit is off; /v1/evaluate and /v1/verify accept unlimited requests".into()
+            });
+        }
+        if !self.verify_single_use {
+            out.push(
+                "verify_single_use is off; /v1/verify accepts the same token until it expires \
+                 (fine if every gateway keeps its own replay store)"
+                    .into(),
+            );
+        }
+        if !self.metrics_require_auth && !self.bind.ip().is_loopback() {
+            out.push(format!(
+                "/metrics is served without authentication on {}; set metrics_require_auth = true \
+                 unless the network is private",
+                self.bind
+            ));
+        }
+        out
     }
 }
 
@@ -206,6 +288,19 @@ impl ApiKeys {
         bool::from(ok).then_some(d)
     }
 
+    /// Whether keys are configured but none could pass `/v1/evaluate`.
+    pub(crate) fn none_may_evaluate(&self) -> bool {
+        self.require_binding && !self.is_empty() && self.bindings.is_empty()
+    }
+
+    /// Number of keys without a subject binding.
+    fn unbound_count(&self) -> usize {
+        self.digests
+            .iter()
+            .filter(|d| !self.bindings.contains_key(*d))
+            .count()
+    }
+
     /// Whether the key with this digest may request `subject`.
     pub fn subject_allowed(&self, key: &[u8; 32], subject: &str) -> bool {
         match self.bindings.get(key) {
@@ -228,6 +323,11 @@ fn parse_hex_digest(hex: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+/// Hex SHA-256 of an API key, as used for the keys of `subject_bindings`.
+pub fn api_key_digest(key: &str) -> String {
+    digest(key).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub(crate) fn digest(key: &str) -> [u8; 32] {
     Sha256::digest(key.as_bytes()).into()
 }
@@ -246,12 +346,7 @@ mod tests {
 
     #[test]
     fn subject_bindings() {
-        let hex = |k: &str| {
-            digest(k)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-        };
+        let hex = api_key_digest;
         let mut map = BTreeMap::new();
         map.insert(hex("svc"), vec!["svc-*".to_string()]);
         let keys = ApiKeys::from_csv("svc,other")
@@ -305,7 +400,65 @@ mod tests {
         assert_eq!(c.bind.to_string(), "127.0.0.1:8080");
         assert_eq!(c.max_body_bytes, 256 * 1024);
         assert!(!c.llm && !c.allow_unauthenticated && !c.watch);
-        assert!(c.retired_keys_paths.is_empty() && c.rate_limit.is_none());
+        assert!(c.retired_keys_paths.is_empty());
+        assert_eq!(c.rate_limit, Some(RateLimitConfig::default()));
+        assert!(c.subject_binding_required());
+    }
+
+    const MINIMAL: &str = "key_path='k'\npolicy_path='p'\nrules_path='r'\n";
+
+    fn warnings(extra: &str, keys: &str) -> Vec<String> {
+        let c = ServerConfig::from_toml_str(&format!("{MINIMAL}{extra}")).unwrap();
+        let keys = ApiKeys::from_csv(keys)
+            .with_subject_bindings(&c.subject_bindings, c.subject_binding_required())
+            .unwrap();
+        c.security_warnings(&keys)
+    }
+
+    fn assert_warns(got: &[String], expected: &[&str]) {
+        assert_eq!(got.len(), expected.len(), "{got:?}");
+        for (g, e) in got.iter().zip(expected) {
+            assert!(g.contains(e), "{g:?} should mention {e:?}");
+        }
+    }
+
+    #[test]
+    fn security_warnings_name_each_missing_protection() {
+        let off = "require_subject_binding=false\nrate_limit=false\n";
+        assert_warns(&warnings("", "a,b"), &["verify_single_use is off"]);
+        assert_warns(
+            &warnings(off, "a,b"),
+            &[
+                "2 API key(s)",
+                "rate_limit is off",
+                "verify_single_use is off",
+            ],
+        );
+        // No keys: the unauthenticated warning covers it.
+        assert_warns(
+            &warnings(off, ""),
+            &["rate_limit is off", "verify_single_use is off"],
+        );
+        assert_warns(
+            &warnings(
+                "bind='0.0.0.0:8080'\nrate_limit=false\nverify_single_use=true",
+                "",
+            ),
+            &["fill the replay store", "/metrics"],
+        );
+    }
+
+    #[test]
+    fn security_warnings_count_only_unbound_keys() {
+        let hex = api_key_digest("a");
+        let rest = format!(
+            "verify_single_use=true\n[rate_limit]\nper_second=1\nburst=1\n\
+             [subject_bindings]\n{hex:?}=['user-*']"
+        );
+        let lax = format!("require_subject_binding=false\n{rest}");
+        assert_warns(&warnings(&lax, "a,b"), &["1 API key(s)"]);
+        assert_warns(&warnings(&lax, "a"), &[]);
+        assert_warns(&warnings(&rest, "a,b"), &[]);
     }
 
     #[test]
@@ -315,10 +468,17 @@ mod tests {
             ServerConfig::from_toml_str(&format!("{base}[rate_limit]\nper_second=5\nburst=10"))
                 .unwrap();
         assert_eq!(ok.rate_limit.unwrap().burst, 10);
+        let set = |v: &str| {
+            ServerConfig::from_toml_str(&format!("{base}rate_limit={v}")).map(|c| c.rate_limit)
+        };
+        assert_eq!(set("false").unwrap(), None);
+        assert_eq!(set("true").unwrap(), Some(RateLimitConfig::default()));
+        assert!(set("'off'").is_err());
         for bad in [
             "per_second=0\nburst=1",
             "per_second=1\nburst=0",
             "per_second=1",
+            "per_second=1\nburst=1\ntypo=1",
         ] {
             assert!(
                 ServerConfig::from_toml_str(&format!("{base}[rate_limit]\n{bad}")).is_err(),

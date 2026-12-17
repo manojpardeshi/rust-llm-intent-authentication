@@ -38,7 +38,7 @@ use tower_http::trace::TraceLayer;
 
 use ratelimit::{KeyedLimiter, RateKey};
 
-pub use config::{API_KEYS_ENV, ApiKeys, RateLimitConfig, ServerConfig};
+pub use config::{API_KEYS_ENV, ApiKeys, RateLimitConfig, ServerConfig, api_key_digest};
 pub use metrics::Metrics;
 pub use reload::{ReloadGuard, spawn_reload_triggers};
 
@@ -89,6 +89,17 @@ impl Snapshot {
         )?
         .with_retired_keys(retired)?;
         let policy = Policy::from_path(&config.policy_path)?;
+        if config.llm {
+            // Here rather than at startup only, because the policy reloads.
+            for rule in policy.llm_only_allow_rules() {
+                tracing::warn!(
+                    target: "intent::server",
+                    rule,
+                    "policy rule allows intents that only the LLM produced; \
+                     consider sources = [\"rules\", \"hybrid\"]"
+                );
+            }
+        }
         let rules = RuleClassifier::from_path(&config.rules_path)
             .map_err(|e| Error::Classifier(e.to_string()))?;
         let fallback = if config.llm {
@@ -202,15 +213,25 @@ impl AppState {
         if let Some(rl) = &config.rate_limit {
             rl.validate()?;
         }
-        if !require_auth && config.require_subject_binding {
+        if !require_auth && config.require_subject_binding == Some(true) {
             return Err(Error::Config(
                 "require_subject_binding needs API keys; it cannot apply when unauthenticated"
                     .into(),
             ));
         }
         let api_keys = api_keys
-            .with_subject_bindings(&config.subject_bindings, config.require_subject_binding)?;
+            .with_subject_bindings(&config.subject_bindings, config.subject_binding_required())?;
         let snapshot = Snapshot::from_config(config)?;
+        if api_keys.none_may_evaluate() {
+            tracing::warn!(
+                target: "intent::server",
+                "no API key has a subject_bindings entry, so every /v1/evaluate request will get \
+                 403 subject_not_allowed; add bindings or set require_subject_binding = false"
+            );
+        }
+        for warning in config.security_warnings(&api_keys) {
+            tracing::warn!(target: "intent::server", "{warning}");
+        }
         Ok(Self {
             snapshot: Arc::new(ArcSwap::from_pointee(snapshot)),
             reload_config: Some(Arc::new(config.clone())),

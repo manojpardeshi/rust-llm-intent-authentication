@@ -80,7 +80,7 @@ impl Env {
         std::fs::write(dir.path("rules.toml"), read("config/rules.example.toml")).unwrap();
         let config = ServerConfig::from_toml_str(&format!(
             "key_path = {:?}\npolicy_path = {:?}\nrules_path = {:?}\n\
-             retired_keys_paths = [{:?}]\n{extra_config}",
+             retired_keys_paths = [{:?}]\nrequire_subject_binding = false\n{extra_config}",
             dir.path("signing.key.json"),
             dir.path("policy.toml"),
             dir.path("rules.toml"),
@@ -404,7 +404,8 @@ async fn rate_limit_buckets_are_per_api_key_and_unauthorized_is_free() {
     let key = KeyPair::generate().unwrap();
     install_key(&dir.path("signing.key.json"), &key);
     let config = ServerConfig::from_toml_str(&format!(
-        "key_path = {:?}\npolicy_path = {:?}\nrules_path = {:?}\n{LIMIT}",
+        "key_path = {:?}\npolicy_path = {:?}\nrules_path = {:?}\n\
+         require_subject_binding = false\n{LIMIT}",
         dir.path("signing.key.json"),
         root().join("config/policy.example.toml"),
         root().join("config/rules.example.toml"),
