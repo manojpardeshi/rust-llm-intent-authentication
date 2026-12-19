@@ -65,13 +65,28 @@ watch = false
 #      key, so archive or destroy old-2026-11.key.json as you see fit.
 
 # --- /v1/verify replay protection ----------------------------------------
-# /v1/verify is stateless by default: the same token verifies until it
-# expires. With verify_single_use = true, the first successful verification
+# /v1/verify is single-use by default: the first successful verification
 # consumes the token's jti and later ones get 401 {"error":"replayed"}.
-# The store is in memory and per process; when full it fails closed (503).
-# Gateways written in Rust can use intent-verifier's replay store instead.
-# verify_single_use = false
+# verify_single_use = false makes it stateless (a token verifies until it
+# expires), e.g. when every gateway keeps its own replay store.
+# Any store failure fails closed (503 replay_store_unavailable).
+#
+# verify_replay_store picks where used token ids are recorded:
+#   "memory" (default)  this process only; right for a single instance.
+#                       Holds up to verify_replay_capacity live ids.
+#   "redis"             a shared Redis/Valkey, so tokens are single-use across
+#                       every instance pointing at it. Set the URL in the
+#                       environment (it may contain a password):
+#                         INTENT_REPLAY_REDIS_URL=rediss://:password@host:6380/0
+#                       The server PINGs it at startup and refuses to start if
+#                       it is unreachable. Use maxmemory-policy noeviction (or
+#                       volatile-*): an evicted id could be replayed.
+# Gateways written in Rust can use intent-verifier with the same stores
+# (InMemoryReplayStore, or intent-replay-redis's RedisReplayStore).
+# verify_single_use = true
+# verify_replay_store = "memory"
 # verify_replay_capacity = 100000
+# verify_replay_key_prefix = "intent:jti:"
 
 # --- Metrics -------------------------------------------------------------
 # /metrics is public by default (intended for a private network). Set this to

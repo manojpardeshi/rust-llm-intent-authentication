@@ -13,6 +13,23 @@ use crate::Error;
 /// Environment variable holding comma-separated API keys.
 pub const API_KEYS_ENV: &str = "INTENT_API_KEYS";
 
+/// Environment variable holding the Redis URL for
+/// `verify_replay_store = "redis"`. It may contain a password, so it is not
+/// part of the config file.
+pub const REPLAY_REDIS_URL_ENV: &str = "INTENT_REPLAY_REDIS_URL";
+
+/// Where `/v1/verify` records used token ids.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayBackend {
+    /// In this process only. Right for a single instance.
+    #[default]
+    Memory,
+    /// A shared Redis (URL in [`REPLAY_REDIS_URL_ENV`]), so tokens are
+    /// single-use across every instance that points at it.
+    Redis,
+}
+
 /// On-disk server configuration. API keys are deliberately not part of it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,18 +81,30 @@ pub struct ServerConfig {
     #[serde(default)]
     pub require_subject_binding: Option<bool>,
     /// Make `/v1/verify` single-use: the first successful verification of a
-    /// token consumes its `jti`, later ones get 401 `replayed`. In-memory and
-    /// per process. Off by default (the endpoint is stateless).
-    #[serde(default)]
+    /// token consumes its `jti`, later ones get 401 `replayed`. On by
+    /// default; `false` makes the endpoint stateless.
+    #[serde(default = "default_true")]
     pub verify_single_use: bool,
-    /// Maximum unexpired token ids remembered when `verify_single_use` is on.
-    /// When full, verification fails closed with 503.
+    /// Where used token ids are recorded: `memory` (default, per process) or
+    /// `redis` (shared; URL in [`REPLAY_REDIS_URL_ENV`]).
+    #[serde(default)]
+    pub verify_replay_store: ReplayBackend,
+    /// Maximum unexpired token ids remembered by the `memory` store. When
+    /// full, verification fails closed with 503.
     #[serde(default = "default_replay_capacity")]
     pub verify_replay_capacity: usize,
+    /// Key prefix for the `redis` store, so several deployments can share a
+    /// Redis. Default `intent:jti:`.
+    #[serde(default)]
+    pub verify_replay_key_prefix: Option<String>,
     /// Require an API key for `/metrics`. Off by default: metrics are meant
     /// for a private network or a scraper on the same host.
     #[serde(default)]
     pub metrics_require_auth: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_replay_capacity() -> usize {
@@ -403,6 +432,8 @@ mod tests {
         assert!(c.retired_keys_paths.is_empty());
         assert_eq!(c.rate_limit, Some(RateLimitConfig::default()));
         assert!(c.subject_binding_required());
+        assert!(c.verify_single_use);
+        assert_eq!(c.verify_replay_store, ReplayBackend::Memory);
     }
 
     const MINIMAL: &str = "key_path='k'\npolicy_path='p'\nrules_path='r'\n";
@@ -424,8 +455,9 @@ mod tests {
 
     #[test]
     fn security_warnings_name_each_missing_protection() {
-        let off = "require_subject_binding=false\nrate_limit=false\n";
-        assert_warns(&warnings("", "a,b"), &["verify_single_use is off"]);
+        let off = "require_subject_binding=false\nrate_limit=false\nverify_single_use=false\n";
+        // Every protection is on by default.
+        assert_warns(&warnings("", "a,b"), &[]);
         assert_warns(
             &warnings(off, "a,b"),
             &[

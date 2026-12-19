@@ -223,9 +223,17 @@ protection that is off (`ServerConfig::security_warnings`), and
   force 503s until entries expire, because `rate_limit` was off by default. Now
   20/s with a burst of 40 per key; `rate_limit = false` disables it.
   **Breaking** for a client that exceeds that rate.
-- [ ] `verify_single_use` still defaults to false, deliberately: it is in-memory
-  per process, so it would be wrong behind several instances, and it is separate
-  from a gateway's own `intent-verifier` replay store.
+- [x] `verify_single_use` defaulted to false because the only store was
+  in-memory and per process. Now there is a shared Redis store
+  (`intent-replay-redis`; `verify_replay_store = "redis"` with
+  `INTENT_REPLAY_REDIS_URL`, also usable from `intent-verifier`), and single-use
+  is on by default with the in-memory store. **Breaking:** a client that
+  verifies the same token twice gets 401 `replayed`; set
+  `verify_single_use = false` to opt out. The `ReplayStore` trait is now async
+  (implementations use the re-exported `async_trait`). Tests:
+  `crates/intent-replay-redis/tests/redis.rs`,
+  `redis_store_makes_tokens_single_use_across_instances` (run in CI against a
+  Redis service container).
 - [x] The example `read_data` allow had no `sources` restriction, so an
   unlisted tool the LLM called a read still earned `data:read`. It now requires
   `["rules", "hybrid"]`. `intent lint`, and the server when `llm = true`, warn

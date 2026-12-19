@@ -14,7 +14,8 @@
 //! mismatched request cannot burn a legitimate token. If the store is full or
 //! unavailable, verification fails closed. Without a store, tokens may be
 //! reused until they expire. [`InMemoryReplayStore`] is per-process; run
-//! several gateway instances against a shared [`ReplayStore`] implementation.
+//! several gateway instances against a shared store such as
+//! `intent_replay_redis::RedisReplayStore`.
 
 mod error;
 mod remote;
@@ -30,7 +31,9 @@ use intent_token::{Claims, Jwks, TokenError, TokenVerifier};
 use tokio::sync::Mutex;
 
 pub use error::VerifyError;
-pub use intent_token::{InMemoryReplayStore, ReplayError, ReplayStore};
+pub use intent_token::{
+    InMemoryReplayStore, ReplayError, ReplayStore, async_trait, retention_secs,
+};
 pub use remote::RemoteJwksOptions;
 
 #[cfg(feature = "axum")]
@@ -133,7 +136,7 @@ impl Verifier {
             Inner::Remote(r) => r.verify(token, tool_calls, required_scope).await?,
         };
         if let Some(store) = &self.replay {
-            store.check_and_insert(&claims.jti, claims.exp)?;
+            store.check_and_insert(&claims.jti, claims.exp).await?;
         }
         Ok(claims)
     }

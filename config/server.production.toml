@@ -23,14 +23,17 @@ metrics_require_auth = true
 # A key with no entry in [subject_bindings] is refused.
 require_subject_binding = true
 
-# /v1/verify accepts each token once. The store is in memory and per process,
-# so run a single instance (or verify in gateways that share a ReplayStore).
-# When it is full, /v1/verify fails closed with 503.
+# /v1/verify accepts each token once. With the default in-memory store that
+# holds per process, so run a single instance, or switch to
+# verify_replay_store = "redis" (URL in INTENT_REPLAY_REDIS_URL) to share it
+# across instances. When the store is full or unreachable, /v1/verify fails
+# closed with 503.
 #
 # Sizing: every successful verification holds an entry until the token expires
 # (300 s at most). One key at the rate limit below adds up to 20 * 300 = 6000
 # entries, so 100000 covers about 16 keys running flat out.
 verify_single_use = true
+verify_replay_store = "memory"
 verify_replay_capacity = 100000
 
 # Off unless you need it. If you turn it on, keep sources = ["rules", "hybrid"]

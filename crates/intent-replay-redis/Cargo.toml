@@ -1,0 +1,20 @@
+[package]
+name = "intent-replay-redis"
+description = "Redis-backed single-use token store for the intent-gated token framework"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+intent-token = { version = "0.1.0", path = "../intent-token" }
+redis = { version = "1.8.3", default-features = false, features = ["tokio-comp", "connection-manager", "tokio-rustls-comp", "tls-rustls-webpki-roots"] }
+# Not used directly: selects rustls's aws-lc-rs crypto provider (the same one
+# reqwest uses elsewhere in the workspace) so `rediss://` works out of the box.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
+tokio = { version = "1.54.1", features = ["sync", "time"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+redis = { version = "1.8.3", default-features = false, features = ["tokio-comp"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }

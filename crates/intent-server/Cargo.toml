@@ -21,6 +21,7 @@ governor = "0.10.4"
 intent-classify = { version = "0.1.0", path = "../intent-classify" }
 intent-core = { version = "0.1.0", path = "../intent-core" }
 intent-policy = { version = "0.1.0", path = "../intent-policy" }
+intent-replay-redis = { version = "0.1.0", path = "../intent-replay-redis", optional = true }
 intent-token = { version = "0.1.0", path = "../intent-token" }
 metrics = "0.24.6"
 metrics-exporter-prometheus = "0.18.3"
@@ -44,5 +45,7 @@ tempfile = "3.27.0"
 tower = { version = "0.5.3", features = ["util"] }
 
 [features]
-default = ["llm"]
+default = ["llm", "redis"]
 llm = ["intent-classify/llm"]
+# Shared Redis replay store for verify_single_use (verify_replay_store = "redis").
+redis = ["dep:intent-replay-redis"]

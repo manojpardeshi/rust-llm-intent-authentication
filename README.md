@@ -97,6 +97,7 @@ policy allows.
 | [`intent-policy`](crates/intent-policy) | TOML policy loading and evaluation |
 | [`intent-token`](crates/intent-token) | Ed25519 keys, JWT issue/verify, JWKS, key rotation |
 | [`intent-verifier`](crates/intent-verifier) | Gateway-side verifier: static or remote JWKS, axum/tower `IntentLayer`, replay store |
+| [`intent-replay-redis`](crates/intent-replay-redis) | Redis/Valkey replay store, so tokens are single-use across server and gateway instances |
 | [`intent-server`](crates/intent-server) | axum HTTP service: evaluate, verify, JWKS, health, metrics |
 | [`intent-cli`](crates/intent-cli) | The `intent` CLI: keygen, jwks, evaluate, verify, lint |
 
@@ -192,8 +193,7 @@ allowed call, a tampered call (401), a replayed token (401), a missing token
   key and policy paths, issuer/audience, LLM fallback, body limit, hot reload,
   key rotation (with a step-by-step procedure), and rate limiting.
 - [`config/server.production.toml`](config/server.production.toml): start here
-  for a real deployment. Also turns on single-use verify and authenticated
-  metrics.
+  for a real deployment. Also turns on authenticated metrics.
 - [`config/policy.example.toml`](config/policy.example.toml): policy rules.
 - [`config/rules.example.toml`](config/rules.example.toml): classifier rules.
 
@@ -209,18 +209,22 @@ leaves the previous configuration serving.
 
 - On by default: an API key can only request subjects listed for it in
   `subject_bindings` (a key with no entry gets 403 from `/v1/evaluate`), and
-  each key is limited to 20 requests/s with a burst of 40. Opt out with
-  `require_subject_binding = false` and `rate_limit = false`.
-- Off by default: single-use verify and metrics authentication.
+  each key is limited to 20 requests/s with a burst of 40, and `/v1/verify`
+  accepts each token once. Opt out with `require_subject_binding = false`,
+  `rate_limit = false` and `verify_single_use = false`.
+- Off by default: metrics authentication.
 - The server logs a warning at startup for each of these that is off (for
   metrics, only when it listens on a non-loopback address).
 - Signing keys are never logged. Keep `*.key.json` out of version control.
 - Audit events (subject, intent, decision, `jti`, `req_hash`) go to the
   `intent::audit` tracing target. Raw prompts are not logged.
-- `/v1/verify` is stateless unless `verify_single_use = true`. Both that and
-  intent-verifier's `InMemoryReplayStore` are per process: run a single
-  instance, or implement the `ReplayStore` trait over shared storage, if
-  tokens must be single-use across instances.
+- `/v1/verify` is single-use unless `verify_single_use = false`. The default
+  store is in memory and per process. With several instances, set
+  `verify_replay_store = "redis"` and `INTENT_REPLAY_REDIS_URL`, and every
+  instance shares one record of used tokens. Gateways get the same choice:
+  `Verifier::with_replay_store` takes an `InMemoryReplayStore` or an
+  `intent_replay_redis::RedisReplayStore`. Every store fails closed: if it is
+  full or unreachable, the token is refused.
 - `/metrics` is unauthenticated unless `metrics_require_auth = true`.
 - The LLM classifier has been tested against a mocked API only.
 
@@ -252,6 +256,12 @@ Requires Rust 1.89 or newer (declared as `rust-version`).
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
+```
+
+The Redis replay-store tests are skipped unless a Redis is available:
+
+```sh
+INTENT_TEST_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p intent-replay-redis -p intent-server
 ```
 
 Property tests use `proptest`. Fuzz targets live in a separate workspace under

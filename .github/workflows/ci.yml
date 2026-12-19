@@ -68,6 +68,34 @@ jobs:
       - uses: actions/checkout@v5
       - run: docker build -t intent-server:ci .
 
+  redis:
+    name: redis replay store
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      INTENT_TEST_REDIS_URL: redis://127.0.0.1:6379/
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: replay store against a real Redis
+        run: |
+          cargo test -p intent-replay-redis
+          cargo test -p intent-server --test replay_store
+      - name: fail if the Redis tests were skipped
+        run: |
+          cargo test -p intent-replay-redis --test redis -- --nocapture 2>&1 | tee out.txt
+          ! grep -q "skipping" out.txt
+
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

@@ -18,8 +18,10 @@ use intent_core::{
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 
+/// Re-exported so [`ReplayStore`] implementations need no extra dependency.
+pub use async_trait::async_trait;
 pub use keys::{Jwk, Jwks, KeyPair};
-pub use replay::{InMemoryReplayStore, ReplayError, ReplayStore};
+pub use replay::{InMemoryReplayStore, ReplayError, ReplayStore, retention_secs};
 
 /// Seconds of clock skew tolerated on `exp`/`nbf`. Replay stores must keep a
 /// `jti` at least this long past `exp`, or an expiring token could be reused.
