@@ -8,11 +8,13 @@
 //! leeway, see [`retention_secs`]). Redis needs no cleanup job, and memory is
 //! bounded by live tokens.
 //!
-//! Every failure (unreachable server, timeout, auth error, a server that
-//! evicts keys or is read-only) is reported as [`ReplayError::Backend`],
-//! which callers treat as "fail closed" (the token is refused). Use a Redis
-//! with an eviction policy of `noeviction` or `volatile-*` and enough memory:
-//! an evicted entry would let its token be replayed.
+//! Every failure (unreachable server, timeout, auth error, a server that is
+//! out of memory or read-only) is reported as [`ReplayError::Backend`], which
+//! callers treat as "fail closed" (the token is refused).
+//!
+//! Eviction is silent, though: an evicted entry would let its token be
+//! replayed. Use a Redis with an eviction policy of `noeviction`. `volatile-*`
+//! policies are not safe either, because every entry has a TTL.
 //!
 //! ```no_run
 //! # async fn demo() -> Result<(), intent_token::ReplayError> {
