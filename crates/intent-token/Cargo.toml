@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+async-trait = "0.1.92"
 base64 = "0.23.1"
 ed25519-dalek = { version = "3", features = ["alloc", "pkcs8", "zeroize"] }
 getrandom = "0.4.3"

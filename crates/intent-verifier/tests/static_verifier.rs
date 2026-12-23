@@ -132,8 +132,9 @@ async fn full_store_fails_closed() {
 #[tokio::test]
 async fn backend_error_fails_closed() {
     struct Broken;
+    #[intent_verifier::async_trait]
     impl ReplayStore for Broken {
-        fn check_and_insert(&self, _: &str, _: i64) -> Result<(), ReplayError> {
+        async fn check_and_insert(&self, _: &str, _: i64) -> Result<(), ReplayError> {
             Err(ReplayError::Backend("down".into()))
         }
     }

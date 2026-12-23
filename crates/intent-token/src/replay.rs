@@ -30,17 +30,38 @@ pub enum ReplayError {
 /// Records token ids so each token can be used once.
 ///
 /// `check_and_insert` must be atomic: of any number of concurrent calls with
-/// the same `jti`, exactly one returns `Ok`. Entries need only be kept until
-/// `exp` plus a few seconds of leeway.
+/// the same `jti`, exactly one returns `Ok`. Entries must be kept at least
+/// until `exp` plus [`LEEWAY_SECS`](crate::LEEWAY_SECS); [`retention_secs`]
+/// computes that. Any error other than `Replayed` makes callers fail closed.
 ///
-/// The trait is synchronous, which suits in-process stores. A network-backed
-/// implementation (for example Redis `SET jti 1 NX EXAT exp`) can be added
-/// later, either by blocking in a `spawn_blocking`-friendly client or by
-/// introducing an async variant of this trait; callers only depend on
-/// `Arc<dyn ReplayStore>`.
+/// The trait is async so network-backed stores (such as the Redis store in
+/// the `intent-replay-redis` crate) can be shared by several server or
+/// gateway instances. Callers depend only on `Arc<dyn ReplayStore>`.
+#[async_trait::async_trait]
 pub trait ReplayStore: Send + Sync {
     /// Atomically records `jti` (a token expiring at unix time `exp`).
-    fn check_and_insert(&self, jti: &str, exp: i64) -> Result<(), ReplayError>;
+    async fn check_and_insert(&self, jti: &str, exp: i64) -> Result<(), ReplayError>;
+
+    /// Checks that the store can serve requests, for startup and readiness
+    /// checks. In-process stores are always ready.
+    async fn health(&self) -> Result<(), ReplayError> {
+        Ok(())
+    }
+}
+
+/// Seconds a store must remember a `jti` for a token expiring at `exp`,
+/// counted from `now` (both unix seconds): until `exp` plus the verifier's
+/// leeway, and never less than 1 so a store can always set an expiry.
+pub fn retention_secs(exp: i64, now: i64) -> u64 {
+    exp.saturating_add(LEEWAY).saturating_sub(now).max(1) as u64
+}
+
+/// Current unix time in seconds (0 if the clock is before 1970).
+pub(crate) fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Bounded in-memory [`ReplayStore`]. Per-process only: with several gateway
@@ -106,13 +127,10 @@ impl Default for InMemoryReplayStore {
     }
 }
 
+#[async_trait::async_trait]
 impl ReplayStore for InMemoryReplayStore {
-    fn check_and_insert(&self, jti: &str, exp: i64) -> Result<(), ReplayError> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        self.check_and_insert_at(jti, exp, now)
+    async fn check_and_insert(&self, jti: &str, exp: i64) -> Result<(), ReplayError> {
+        self.check_and_insert_at(jti, exp, unix_now())
     }
 }
 
@@ -176,6 +194,14 @@ mod tests {
     }
 
     #[test]
+    fn retention_covers_leeway_and_is_at_least_one() {
+        assert_eq!(retention_secs(1000, 900), 100 + LEEWAY as u64);
+        assert_eq!(retention_secs(1000, 1000 + LEEWAY), 1);
+        assert_eq!(retention_secs(0, i64::MAX), 1);
+        assert_eq!(retention_secs(i64::MAX, 0), i64::MAX as u64);
+    }
+
+    #[test]
     fn zero_capacity_is_always_full() {
         let s = InMemoryReplayStore::new(0);
         assert_eq!(
@@ -197,15 +223,12 @@ mod tests {
     #[test]
     fn concurrent_same_jti_exactly_one_ok() {
         let s = Arc::new(InMemoryReplayStore::new(100));
-        let exp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64
-            + 60;
+        let now = unix_now();
+        let exp = now + 60;
         let handles: Vec<_> = (0..32)
             .map(|_| {
                 let s = s.clone();
-                std::thread::spawn(move || s.check_and_insert("same", exp))
+                std::thread::spawn(move || s.check_and_insert_at("same", exp, now))
             })
             .collect();
         let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();

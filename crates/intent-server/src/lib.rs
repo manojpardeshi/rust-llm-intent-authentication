@@ -38,7 +38,10 @@ use tower_http::trace::TraceLayer;
 
 use ratelimit::{KeyedLimiter, RateKey};
 
-pub use config::{API_KEYS_ENV, ApiKeys, RateLimitConfig, ServerConfig, api_key_digest};
+pub use config::{
+    API_KEYS_ENV, ApiKeys, REPLAY_REDIS_URL_ENV, RateLimitConfig, ReplayBackend, ServerConfig,
+    api_key_digest,
+};
 pub use metrics::Metrics;
 pub use reload::{ReloadGuard, spawn_reload_triggers};
 
@@ -229,6 +232,18 @@ impl AppState {
                  403 subject_not_allowed; add bindings or set require_subject_binding = false"
             );
         }
+        let replay = if config.verify_single_use {
+            if config.verify_replay_store == ReplayBackend::Memory {
+                tracing::info!(
+                    target: "intent::server",
+                    "single-use tokens are tracked in this process only; set \
+                     verify_replay_store = \"redis\" when running more than one instance"
+                );
+            }
+            Some(build_replay_store(config)?)
+        } else {
+            None
+        };
         for warning in config.security_warnings(&api_keys) {
             tracing::warn!(target: "intent::server", "{warning}");
         }
@@ -241,10 +256,7 @@ impl AppState {
             rate_limiter: config.rate_limit.map(|c| Arc::new(KeyedLimiter::new(c))),
             evaluate_budget: EVALUATE_BUDGET,
             metrics_require_auth: config.metrics_require_auth,
-            replay: config.verify_single_use.then(|| {
-                Arc::new(InMemoryReplayStore::new(config.verify_replay_capacity))
-                    as Arc<dyn ReplayStore>
-            }),
+            replay,
             metrics,
         })
     }
@@ -280,6 +292,19 @@ impl AppState {
             metrics_require_auth: false,
             metrics,
         })
+    }
+
+    /// Checks the replay store (a `PING` for Redis), so a misconfigured or
+    /// unreachable store stops startup instead of failing every verify.
+    /// Succeeds when there is no store.
+    pub async fn check_replay_store(&self) -> Result<(), Error> {
+        match &self.replay {
+            Some(store) => store
+                .health()
+                .await
+                .map_err(|e| Error::Config(format!("replay store: {e}"))),
+            None => Ok(()),
+        }
     }
 
     /// Makes `/v1/verify` single-use: each token's `jti` is consumed on the
@@ -364,6 +389,42 @@ fn llm_fallback() -> Result<Arc<dyn IntentClassifier>, Error> {
 fn llm_fallback() -> Result<Arc<dyn IntentClassifier>, Error> {
     Err(Error::Classifier(
         "this build was compiled without the llm feature".into(),
+    ))
+}
+
+/// The replay store `config` asks for. The Redis store connects lazily;
+/// [`AppState::check_replay_store`] connects and pings it.
+fn build_replay_store(config: &ServerConfig) -> Result<Arc<dyn ReplayStore>, Error> {
+    match config.verify_replay_store {
+        ReplayBackend::Memory => Ok(Arc::new(InMemoryReplayStore::new(
+            config.verify_replay_capacity,
+        ))),
+        ReplayBackend::Redis => redis_replay_store(config),
+    }
+}
+
+#[cfg(feature = "redis")]
+fn redis_replay_store(config: &ServerConfig) -> Result<Arc<dyn ReplayStore>, Error> {
+    use intent_replay_redis::{RedisReplayOptions, RedisReplayStore};
+    let url = std::env::var(REPLAY_REDIS_URL_ENV).map_err(|_| {
+        Error::Config(format!(
+            "verify_replay_store = \"redis\" needs {REPLAY_REDIS_URL_ENV} (redis:// or rediss://)"
+        ))
+    })?;
+    let mut opts = RedisReplayOptions::default();
+    if let Some(prefix) = &config.verify_replay_key_prefix {
+        opts.key_prefix = prefix.clone();
+    }
+    let store = RedisReplayStore::new(&url, opts)
+        .map_err(|e| Error::Config(format!("{REPLAY_REDIS_URL_ENV}: {e}")))?;
+    Ok(Arc::new(store))
+}
+
+#[cfg(not(feature = "redis"))]
+fn redis_replay_store(_: &ServerConfig) -> Result<Arc<dyn ReplayStore>, Error> {
+    Err(Error::Config(
+        "verify_replay_store = \"redis\" but this build was compiled without the redis feature"
+            .into(),
     ))
 }
 
@@ -617,7 +678,7 @@ async fn verify(State(state): State<AppState>, Json(req): Json<VerifyRequest>) -
             // Consume the jti last, after every other check passed, so an
             // invalid request cannot burn a good token.
             if let Some(store) = &state.replay
-                && let Err(e) = store.check_and_insert(&claims.jti, claims.exp)
+                && let Err(e) = store.check_and_insert(&claims.jti, claims.exp).await
             {
                 let (status, error) = match e {
                     ReplayError::Replayed => (StatusCode::UNAUTHORIZED, "replayed"),

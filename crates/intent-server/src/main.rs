@@ -33,6 +33,7 @@ async fn main() -> Result<()> {
 
     let config = ServerConfig::from_path(&args.config)?;
     let state = AppState::from_config(&config, ApiKeys::from_env(), Some(Metrics::new()))?;
+    state.check_replay_store().await?;
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("binding {}", config.bind))?;

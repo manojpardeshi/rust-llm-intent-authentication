@@ -180,7 +180,8 @@ fn token_kid(token: &str) -> String {
 
 #[tokio::test]
 async fn key_rotation_with_retired_keys() {
-    let (env, key_a) = Env::new("");
+    // Verifies the same tokens repeatedly, so single-use is off here.
+    let (env, key_a) = Env::new("verify_single_use = false");
     let (s, b) = evaluate(&env.app).await;
     assert_eq!(s, StatusCode::OK);
     let old_token = b["token"]["token"].as_str().unwrap().to_owned();
