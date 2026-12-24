@@ -5,7 +5,7 @@ Notable changes to this project. The format follows
 [Semantic Versioning](https://semver.org/). All crates in the workspace share
 one version. Before 1.0, a minor release may contain breaking changes.
 
-## [0.1.0] - 2026-12-23
+## [0.1.0] - 2026-12-24
 
 First release.
 
