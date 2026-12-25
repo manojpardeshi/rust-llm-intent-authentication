@@ -6,8 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-intent-core = { version = "0.1.0", path = "../intent-core" }
-intent-token = { version = "0.1.0", path = "../intent-token" }
+intent-core = { version = "0.2.0", path = "../intent-core" }
+intent-token = { version = "0.2.0", path = "../intent-token" }
 axum = { version = "0.8.9", default-features = false, features = ["json"], optional = true }
 http-body-util = { version = "0.1.5", optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
@@ -20,7 +20,7 @@ tracing = "0.1.44"
 [dev-dependencies]
 axum = "0.8.9"
 http-body-util = "0.1.5"
-intent-server = { version = "0.1.0", path = "../intent-server", default-features = false }
+intent-server = { version = "0.2.0", path = "../intent-server", default-features = false }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 tower = { version = "0.5.3", features = ["util"] }

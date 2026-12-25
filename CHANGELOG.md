@@ -5,16 +5,30 @@ Notable changes to this project. The format follows
 [Semantic Versioning](https://semver.org/). All crates in the workspace share
 one version. Before 1.0, a minor release may contain breaking changes.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-25
+
+Redis over TLS with a private CA. Server config files from 0.1.0 work
+unchanged.
+
+### Breaking
+
+- `intent-server`: the `ServerConfig` struct has a new public field,
+  `verify_replay_ca_cert`. Rust code that builds it as a struct literal must
+  add the field (`None` keeps the old behaviour).
 
 ### Added
 
-- `intent-replay-redis`: `RedisReplayStore::with_root_cert`, for a `rediss://`
-  server whose certificate comes from a private CA.
-- `intent-server`: `verify_replay_ca_cert`, the same for the server's Redis
-  store.
-- CI tests the Redis replay store over TLS, including that an untrusted CA and
-  a wrong host name are refused.
+- `intent-server`: `verify_replay_ca_cert`, a PEM file of the private CA(s) to
+  trust for a `rediss://` replay store, instead of the public CAs. An unusable
+  file, or a URL that is not `rediss://`, stops the server at startup.
+- `intent-replay-redis`: `RedisReplayStore::with_root_cert`, the same for Rust
+  gateways.
+
+### Tested
+
+- CI now runs the Redis replay store and the server against a TLS-only Redis,
+  including that an untrusted CA and a wrong host name are refused. This
+  removes the TLS limitation listed under 0.1.0.
 
 ## [0.1.0] - 2026-12-25
 
@@ -71,4 +85,5 @@ this one, check these:
 - Automated tests of the LLM classifier use a mocked API.
 - `/metrics` is unauthenticated unless `metrics_require_auth = true`.
 
+[0.2.0]: https://github.com/manojpardeshi/rust-llm-intent-authentication/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/manojpardeshi/rust-llm-intent-authentication/releases/tag/v0.1.0

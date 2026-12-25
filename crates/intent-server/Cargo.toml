@@ -18,11 +18,11 @@ arc-swap = "1.9.4"
 axum = "0.8.9"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 governor = "0.10.4"
-intent-classify = { version = "0.1.0", path = "../intent-classify" }
-intent-core = { version = "0.1.0", path = "../intent-core" }
-intent-policy = { version = "0.1.0", path = "../intent-policy" }
-intent-replay-redis = { version = "0.1.0", path = "../intent-replay-redis", optional = true }
-intent-token = { version = "0.1.0", path = "../intent-token" }
+intent-classify = { version = "0.2.0", path = "../intent-classify" }
+intent-core = { version = "0.2.0", path = "../intent-core" }
+intent-policy = { version = "0.2.0", path = "../intent-policy" }
+intent-replay-redis = { version = "0.2.0", path = "../intent-replay-redis", optional = true }
+intent-token = { version = "0.2.0", path = "../intent-token" }
 metrics = "0.24.6"
 metrics-exporter-prometheus = "0.18.3"
 notify = "8.2.2"
