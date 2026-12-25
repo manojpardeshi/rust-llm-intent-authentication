@@ -79,8 +79,9 @@ watch = false
 #                       environment (it may contain a password):
 #                         INTENT_REPLAY_REDIS_URL=rediss://:password@host:6380/0
 #                       The server PINGs it at startup and refuses to start if
-#                       it is unreachable. Use maxmemory-policy noeviction (or
-#                       volatile-*): an evicted id could be replayed.
+#                       it is unreachable. Use maxmemory-policy noeviction: any
+#                       other policy (volatile-* too, since every id has a TTL)
+#                       may evict a used id, and its token could be replayed.
 # Gateways written in Rust can use intent-verifier with the same stores
 # (InMemoryReplayStore, or intent-replay-redis's RedisReplayStore).
 # verify_single_use = true

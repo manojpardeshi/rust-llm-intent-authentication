@@ -41,7 +41,9 @@ Tool gateway ──► intent-verifier (JWKS) ──► signature, scope, req_ha
    large ids as strings.
 4. **Verify.** The gateway checks the signature (via JWKS), `iss`, `aud`,
    expiry, the required scope, and recomputes `req_hash` from the call it is
-   about to run. Tokens can optionally be single-use (`jti` replay store).
+   about to run. With a replay store, each token (`jti`) works only once: the
+   server's `/v1/verify` does this by default, and `intent-verifier` gateways
+   opt in.
 
 Intent categories, least to most restrictive: `read_data`, `write_data`,
 `send_message`, `execute_code`, `admin_config`, `financial`, `unknown`,
@@ -208,7 +210,7 @@ leaves the previous configuration serving.
 ## Security notes
 
 - On by default: an API key can only request subjects listed for it in
-  `subject_bindings` (a key with no entry gets 403 from `/v1/evaluate`), and
+  `subject_bindings` (a key with no entry gets 403 from `/v1/evaluate`),
   each key is limited to 20 requests/s with a burst of 40, and `/v1/verify`
   accepts each token once. Opt out with `require_subject_binding = false`,
   `rate_limit = false` and `verify_single_use = false`.
@@ -226,7 +228,7 @@ leaves the previous configuration serving.
   `intent_replay_redis::RedisReplayStore`. Every store fails closed: if it is
   full or unreachable, the token is refused.
 - `/metrics` is unauthenticated unless `metrics_require_auth = true`.
-- The LLM classifier has been tested against a mocked API only.
+- The LLM classifier's automated tests use a mocked API.
 
 ## Docker
 
@@ -267,6 +269,10 @@ INTENT_TEST_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p intent-replay-redis 
 Property tests use `proptest`. Fuzz targets live in a separate workspace under
 [`fuzz/`](fuzz); see its [README](fuzz/README.md) (requires nightly and
 `cargo-fuzz`).
+
+## Releases
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
