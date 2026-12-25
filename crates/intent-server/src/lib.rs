@@ -415,8 +415,17 @@ fn redis_replay_store(config: &ServerConfig) -> Result<Arc<dyn ReplayStore>, Err
     if let Some(prefix) = &config.verify_replay_key_prefix {
         opts.key_prefix = prefix.clone();
     }
-    let store = RedisReplayStore::new(&url, opts)
-        .map_err(|e| Error::Config(format!("{REPLAY_REDIS_URL_ENV}: {e}")))?;
+    let store = match &config.verify_replay_ca_cert {
+        None => RedisReplayStore::new(&url, opts)
+            .map_err(|e| Error::Config(format!("{REPLAY_REDIS_URL_ENV}: {e}")))?,
+        Some(path) => {
+            let err = |e: &dyn std::fmt::Display| {
+                Error::Config(format!("verify_replay_ca_cert {}: {e}", path.display()))
+            };
+            let pem = std::fs::read(path).map_err(|e| err(&e))?;
+            RedisReplayStore::with_root_cert(&url, opts, &pem).map_err(|e| err(&e))?
+        }
+    };
     Ok(Arc::new(store))
 }
 

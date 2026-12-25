@@ -5,7 +5,18 @@ Notable changes to this project. The format follows
 [Semantic Versioning](https://semver.org/). All crates in the workspace share
 one version. Before 1.0, a minor release may contain breaking changes.
 
-## [0.1.0] - 2026-12-24
+## [Unreleased]
+
+### Added
+
+- `intent-replay-redis`: `RedisReplayStore::with_root_cert`, for a `rediss://`
+  server whose certificate comes from a private CA.
+- `intent-server`: `verify_replay_ca_cert`, the same for the server's Redis
+  store.
+- CI tests the Redis replay store over TLS, including that an untrusted CA and
+  a wrong host name are refused.
+
+## [0.1.0] - 2026-12-25
 
 First release.
 

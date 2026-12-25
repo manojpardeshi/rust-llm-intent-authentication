@@ -78,16 +78,52 @@ impl std::fmt::Debug for RedisReplayStore {
 impl RedisReplayStore {
     /// Parses `url` (`redis://`, or `rediss://` for TLS; credentials go in
     /// the URL) without connecting. The first [`check_and_insert`] connects.
+    /// TLS servers need a certificate from a public CA; for a private one use
+    /// [`with_root_cert`](Self::with_root_cert).
     ///
     /// [`check_and_insert`]: ReplayStore::check_and_insert
     pub fn new(url: &str, opts: RedisReplayOptions) -> Result<Self, ReplayError> {
         let client = redis::Client::open(url)
             .map_err(|e| ReplayError::Backend(format!("invalid redis url: {}", describe(&e))))?;
-        Ok(Self {
+        Ok(Self::from_client(client, opts))
+    }
+
+    /// Like [`new`](Self::new), for a `rediss://` server whose certificate
+    /// comes from a private CA. `ca_pem` holds one or more PEM certificates,
+    /// which are trusted instead of the public CAs. The host name is still
+    /// checked. Does not connect; call [`ping`](Self::ping) to check the
+    /// server at startup.
+    pub fn with_root_cert(
+        url: &str,
+        opts: RedisReplayOptions,
+        ca_pem: &[u8],
+    ) -> Result<Self, ReplayError> {
+        // redis accepts a PEM with no certificates and then trusts nothing.
+        let marker = b"-----BEGIN CERTIFICATE-----";
+        if !ca_pem.windows(marker.len()).any(|w| w == marker) {
+            return Err(ReplayError::Backend(
+                "redis CA certificate: no certificate in PEM".into(),
+            ));
+        }
+        let certs = redis::TlsCertificates {
+            client_tls: None,
+            root_cert: Some(ca_pem.to_vec()),
+        };
+        let client = redis::Client::build_with_tls(url, certs).map_err(|e| {
+            ReplayError::Backend(format!(
+                "invalid redis url (rediss:// required) or CA certificate: {}",
+                describe(&e)
+            ))
+        })?;
+        Ok(Self::from_client(client, opts))
+    }
+
+    fn from_client(client: redis::Client, opts: RedisReplayOptions) -> Self {
+        Self {
             client,
             conn: OnceCell::new(),
             opts,
-        })
+        }
     }
 
     /// Like [`new`](Self::new), then connects and checks the server with
@@ -225,6 +261,23 @@ mod tests {
     #[test]
     fn tls_urls_parse() {
         RedisReplayStore::new("rediss://example.com:6380/0", Default::default()).unwrap();
+    }
+
+    #[test]
+    fn root_cert_rejects_bad_input_without_echoing_the_url() {
+        let bad_pem = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        for (url, pem) in [
+            ("rediss://u:hunter2@localhost/", &b""[..]),
+            ("rediss://u:hunter2@localhost/", b"not a pem"),
+            ("rediss://u:hunter2@localhost/", bad_pem),
+            ("redis://u:hunter2@localhost/", bad_pem),
+        ] {
+            let err = RedisReplayStore::with_root_cert(url, Default::default(), pem)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("CA certificate"), "{err}");
+            assert!(!err.contains("hunter2"), "{err}");
+        }
     }
 
     #[tokio::test]

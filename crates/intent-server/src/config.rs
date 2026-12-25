@@ -97,6 +97,11 @@ pub struct ServerConfig {
     /// Redis. Default `intent:jti:`.
     #[serde(default)]
     pub verify_replay_key_prefix: Option<String>,
+    /// PEM file of the CA(s) that signed the `redis` store's certificate,
+    /// for a `rediss://` server with a private CA. Trusted instead of the
+    /// public CAs. Read at startup.
+    #[serde(default)]
+    pub verify_replay_ca_cert: Option<PathBuf>,
     /// Require an API key for `/metrics`. Off by default: metrics are meant
     /// for a private network or a scraper on the same host.
     #[serde(default)]

@@ -26,8 +26,8 @@ require_subject_binding = true
 # /v1/verify accepts each token once. With the default in-memory store that
 # holds per process, so run a single instance, or switch to
 # verify_replay_store = "redis" (URL in INTENT_REPLAY_REDIS_URL) to share it
-# across instances. When the store is full or unreachable, /v1/verify fails
-# closed with 503.
+# across instances (add verify_replay_ca_cert if Redis uses a private CA).
+# When the store is full or unreachable, /v1/verify fails closed with 503.
 #
 # Sizing: every successful verification holds an entry until the token expires
 # (300 s at most). One key at the rate limit below adds up to 20 * 300 = 6000

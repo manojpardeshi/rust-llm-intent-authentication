@@ -82,12 +82,16 @@ watch = false
 #                       it is unreachable. Use maxmemory-policy noeviction: any
 #                       other policy (volatile-* too, since every id has a TTL)
 #                       may evict a used id, and its token could be replayed.
+#                       rediss:// expects a certificate from a public CA. For a
+#                       private CA, set verify_replay_ca_cert to its PEM file;
+#                       it is then trusted instead of the public CAs.
 # Gateways written in Rust can use intent-verifier with the same stores
 # (InMemoryReplayStore, or intent-replay-redis's RedisReplayStore).
 # verify_single_use = true
 # verify_replay_store = "memory"
 # verify_replay_capacity = 100000
 # verify_replay_key_prefix = "intent:jti:"
+# verify_replay_ca_cert = "redis-ca.pem"
 
 # --- Metrics -------------------------------------------------------------
 # /metrics is public by default (intended for a private network). Set this to
