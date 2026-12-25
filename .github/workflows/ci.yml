@@ -113,10 +113,13 @@ jobs:
           docker logs redis-tls
           exit 1
       - name: replay store over TLS
-        run: cargo test -p intent-replay-redis --test redis_tls
+        run: |
+          cargo test -p intent-replay-redis --test redis_tls
+          cargo test -p intent-server --test replay_redis_ca
       - name: fail if the Redis tests were skipped
         run: |
           cargo test -p intent-replay-redis --test redis --test redis_tls -- --nocapture 2>&1 | tee out.txt
+          cargo test -p intent-server --test replay_redis_ca -- --nocapture 2>&1 | tee -a out.txt
           ! grep -q "skipping" out.txt
 
   test:
