@@ -266,6 +266,9 @@ The Redis replay-store tests are skipped unless a Redis is available:
 INTENT_TEST_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p intent-replay-redis -p intent-server
 ```
 
+The TLS tests need `INTENT_TEST_REDIS_TLS_URL` and `INTENT_TEST_REDIS_TLS_CA_CERT`;
+see [`redis_tls.rs`](crates/intent-replay-redis/tests/redis_tls.rs).
+
 Property tests use `proptest`. Fuzz targets live in a separate workspace under
 [`fuzz/`](fuzz); see its [README](fuzz/README.md) (requires nightly and
 `cargo-fuzz`).

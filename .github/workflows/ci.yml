@@ -91,9 +91,32 @@ jobs:
         run: |
           cargo test -p intent-replay-redis
           cargo test -p intent-server --test replay_store
+      # A service container starts before the certificates exist, so the TLS
+      # Redis is started by hand.
+      - name: start a TLS-only Redis
+        run: |
+          certs="$RUNNER_TEMP/redis-tls"
+          crates/intent-replay-redis/tests/gen-tls-certs.sh "$certs"
+          docker run -d --name redis-tls -p 6380:6380 -v "$certs:/tls:ro" redis:7 \
+            redis-server --port 0 --tls-port 6380 --tls-auth-clients no \
+            --tls-cert-file /tls/redis.crt --tls-key-file /tls/redis.key \
+            --tls-ca-cert-file /tls/ca.crt
+          for _ in $(seq 30); do
+            if docker exec redis-tls redis-cli --tls --cacert /tls/ca.crt \
+              -h localhost -p 6380 ping | grep -q PONG; then
+              echo "INTENT_TEST_REDIS_TLS_URL=rediss://localhost:6380/" >> "$GITHUB_ENV"
+              echo "INTENT_TEST_REDIS_TLS_CA_CERT=$certs/ca.crt" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs redis-tls
+          exit 1
+      - name: replay store over TLS
+        run: cargo test -p intent-replay-redis --test redis_tls
       - name: fail if the Redis tests were skipped
         run: |
-          cargo test -p intent-replay-redis --test redis -- --nocapture 2>&1 | tee out.txt
+          cargo test -p intent-replay-redis --test redis --test redis_tls -- --nocapture 2>&1 | tee out.txt
           ! grep -q "skipping" out.txt
 
   test:
