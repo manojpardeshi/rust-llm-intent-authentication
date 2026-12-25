@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "intent-classify"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "intent-core",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "intent-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -440,7 +440,7 @@ dependencies = [
 
 [[package]]
 name = "intent-policy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "intent-core",
  "serde",
@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "intent-token"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64",
