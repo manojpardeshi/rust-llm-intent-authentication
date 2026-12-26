@@ -269,6 +269,15 @@ INTENT_TEST_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p intent-replay-redis 
 The TLS tests need `INTENT_TEST_REDIS_TLS_URL` and `INTENT_TEST_REDIS_TLS_CA_CERT`;
 see [`redis_tls.rs`](crates/intent-replay-redis/tests/redis_tls.rs).
 
+The [load test](crates/intent-server/examples/load.rs) measures `/v1/evaluate`
+and `/v1/verify` over HTTP and checks every response. It includes Redis when
+`INTENT_REPLAY_REDIS_URL` is set. In CI it runs only when the workflow is started
+by hand.
+
+```sh
+cargo run --release -p intent-server --example load
+```
+
 Property tests use `proptest`. Fuzz targets live in a separate workspace under
 [`fuzz/`](fuzz); see its [README](fuzz/README.md) (requires nightly and
 `cargo-fuzz`).

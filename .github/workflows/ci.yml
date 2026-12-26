@@ -122,6 +122,37 @@ jobs:
           cargo test -p intent-server --test replay_redis_ca -- --nocapture 2>&1 | tee -a out.txt
           ! grep -q "skipping" out.txt
 
+  # Only on manual runs: shared runners are too noisy for speed thresholds, and
+  # the release build is slow. Results go to the run's summary page.
+  load:
+    name: load test
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      INTENT_REPLAY_REDIS_URL: redis://127.0.0.1:6379/
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p intent-server --example load
+      - name: run twice, to show the noise
+        run: |
+          set -o pipefail
+          for _ in 1 2; do
+            target/release/examples/load | tee -a "$GITHUB_STEP_SUMMARY"
+            echo | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
