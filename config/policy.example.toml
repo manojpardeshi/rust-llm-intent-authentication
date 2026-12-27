@@ -8,6 +8,12 @@
 
 [[rule]]
 category = "read_data"
+action = "read_sensitive_file"
+decision = "step_up"
+reason = "reading keys, credentials or system files needs approval"
+
+[[rule]]
+category = "read_data"
 decision = "allow"
 scopes = ["data:read"]
 # Only rule-derived intents (optionally LLM-confirmed) may earn a token. Without
@@ -35,6 +41,12 @@ scopes = ["data:write"]
 sources = ["rules", "hybrid"]
 ttl_secs = 60
 min_confidence = 0.9
+
+[[rule]]
+category = "send_message"
+action = "send_secret"
+decision = "step_up"
+reason = "the message looks like it contains a secret"
 
 [[rule]]
 category = "send_message"
