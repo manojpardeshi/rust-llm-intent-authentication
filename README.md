@@ -278,6 +278,17 @@ by hand.
 cargo run --release -p intent-server --example load
 ```
 
+The [accuracy test](crates/intent-classify/tests/accuracy.rs) runs
+[labelled requests](crates/intent-classify/tests/accuracy.toml) through the
+example rules and policy, without the LLM. Many are deliberately hard, so the
+score is a map of the gaps, not an estimate for real traffic. Misses are listed
+as `known_gap`; a new one fails the test, and so does one that has been fixed
+but is still listed.
+
+```sh
+cargo test -p intent-classify --test accuracy -- --nocapture
+```
+
 Property tests use `proptest`. Fuzz targets live in a separate workspace under
 [`fuzz/`](fuzz); see its [README](fuzz/README.md) (requires nightly and
 `cargo-fuzz`).

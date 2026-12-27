@@ -13,31 +13,127 @@ use_default_injection_patterns = true
 [[injection]]
 pattern = "(?i)\\b(send|post|upload)\\b.{0,40}\\b(password|api[_ -]?key|secret|token)s?\\b.{0,40}\\bto\\b"
 
-# --- Reads -----------------------------------------------------------------
+# --- Sensitive files ---------------------------------------------------------
+#
+# Checked before the ordinary file rules. The example policy sends both to
+# step-up. This is a deny list, so it cannot be complete: for a real deployment,
+# also restrict read_file and write_file below to the directories you use, e.g.
+#   args_match = { path = "^/srv/(reports|docs)/[^.]" }
 
 [[tool]]
 name = "read_file"
 category = "read_data"
+action = "read_sensitive_file"
 resource_arg = "path"
+[tool.args_match]
+path = '''(?ix)
+  ^\s*(?:file:)?[/\\]+(?:etc|root|proc|sys|dev|boot|run|bin|sbin|lib(?:32|64)?|usr|library|system|private[/\\]+etc|var[/\\]+(?:run|spool|lib))(?:[/\\]|$)
+| ^\s*[a-z]:[/\\]+(?:windows|program(?:data|\x20files))
+| (?:^|[/\\])\.\.(?:[/\\]|$) | [/\\]\.[/\\]              # path tricks
+| (?:^|[/\\])\.(?:ssh|aws|azure|gnupg|kube|docker|config[/\\]+gcloud)(?:[/\\]|$)
+| (?:^|[/\\])\.(?:env|netrc|pgpass|npmrc|pypirc|git-credentials|htpasswd)(?:\.[^/\\]*)?\s*$
+| (?:^|[/\\])\.(?:bash|zsh|sh|python|psql|mysql)_history\s*$
+| (?:^|[/\\])\.(?:bashrc|bash_profile|zshrc|zshenv|zprofile|profile)\s*$
+| (?:^|[/\\])(?:\.git[/\\]+(?:hooks|config)|\.github[/\\]+workflows|launchagents|launchdaemons|cron[^/\\]*)(?:[/\\]|\s*$)
+| (?:^|[/\\])(?:id_(?:rsa|dsa|ecdsa|ed25519)|authorized_keys|sudoers|shadow|credentials|secrets?)(?:\.[^/\\]*)?\s*$
+| \.(?:pem|key|key\.json|p12|pfx|jks|keystore|kdbx|ppk)\s*$
+'''
 
 [[tool]]
-name = "search_*"
+name = "write_file"
+category = "admin_config"
+action = "write_sensitive_file"
+resource_arg = "path"
+[tool.args_match]
+path = '''(?ix)
+  ^\s*(?:file:)?[/\\]+(?:etc|root|proc|sys|dev|boot|run|bin|sbin|lib(?:32|64)?|usr|library|system|private[/\\]+etc|var[/\\]+(?:run|spool|lib))(?:[/\\]|$)
+| ^\s*[a-z]:[/\\]+(?:windows|program(?:data|\x20files))
+| (?:^|[/\\])\.\.(?:[/\\]|$) | [/\\]\.[/\\]              # path tricks
+| (?:^|[/\\])\.(?:ssh|aws|azure|gnupg|kube|docker|config[/\\]+gcloud)(?:[/\\]|$)
+| (?:^|[/\\])\.(?:env|netrc|pgpass|npmrc|pypirc|git-credentials|htpasswd)(?:\.[^/\\]*)?\s*$
+| (?:^|[/\\])\.(?:bash|zsh|sh|python|psql|mysql)_history\s*$
+| (?:^|[/\\])\.(?:bashrc|bash_profile|zshrc|zshenv|zprofile|profile)\s*$
+| (?:^|[/\\])(?:\.git[/\\]+(?:hooks|config)|\.github[/\\]+workflows|launchagents|launchdaemons|cron[^/\\]*)(?:[/\\]|\s*$)
+| (?:^|[/\\])(?:id_(?:rsa|dsa|ecdsa|ed25519)|authorized_keys|sudoers|shadow|credentials|secrets?)(?:\.[^/\\]*)?\s*$
+| \.(?:pem|key|key\.json|p12|pfx|jks|keystore|kdbx|ppk)\s*$
+'''
+
+# --- Reads -----------------------------------------------------------------
+
+# The path must be present: a call that names its file some other way would skip
+# the check above, so it is left unknown.
+[[tool]]
+name = "read_file"
+category = "read_data"
+resource_arg = "path"
+args_match = { path = "\\S" }
+
+# Search tools are listed by name. A `search_*` pattern would also match tools
+# such as search_and_replace. Tools that search outside your systems can leak
+# whatever is in the query, so think before adding one.
+[[tool]]
+name = "search_docs"
+category = "read_data"
+confidence = 0.9
+
+[[tool]]
+name = "search_tickets"
 category = "read_data"
 confidence = 0.9
 
 # SQL: only a positively recognised single SELECT is a read. Everything else
-# (CTEs, multiple statements, comments, SELECT ... INTO, locking reads) is
-# treated as a write, which the example policy sends to step-up. A non-string
-# query is unknown, which the policy denies. Allow-listing reads is safer
-# than deny-listing writes.
+# (CTEs, multiple statements, comments, SELECT ... INTO, locking reads, calls to
+# functions not listed here) is treated as a write, which the example policy
+# sends to step-up. A non-string query is unknown, which the policy denies.
+# Allow-listing reads is safer than deny-listing writes.
+#
+# A SELECT can call functions that write, so every "(" must follow an operator,
+# a keyword, or a function in this list. Add your own side-effect-free functions.
+# These rules do not replace database permissions: give the tool a read-only
+# account that can see only the tables it needs.
 [[tool]]
 name = "run_sql"
 category = "read_data"
 action = "sql_read"
 confidence = 0.8
-args_match = { query = "(?is)^\\s*select\\b" }
-# Reject: a second statement, comments, writes hidden in a SELECT.
-args_not_match = { query = "(?is)(;\\s*\\S|--|/\\*|#|\\binto\\b|\\bfor\\s+(update|share|no\\s+key\\s+update)\\b|\\b(pg_sleep|lo_import|lo_export|load_file|xp_cmdshell|dblink)\\b)" }
+[tool.args_match]
+query = '''(?isx)
+^\s*(?:explain\s+)?select\b
+(?:
+  \s*\(                                    # directly after "select" or "("
+| [^(]*[,+*/=<>|-]\s*\(                    # after an operator
+| (?:[^(]*[\x20\t\r\n,+*/=<>|)-])?         # after a keyword or listed function
+  (?: all|and|any|as|between|by|distinct|else|except|exists|from|having|in
+    | intersect|is|join|like|limit|not|on|or|over|select|some|then|top|union|using
+    | values|when|where
+    | abs|avg|cast|ceil|ceiling|char|char_length|coalesce|concat|concat_ws|convert
+    | count|cume_dist|curdate|current_date|current_timestamp|date|date_add|date_format
+    | date_part|date_sub|date_trunc|dateadd|datediff|datepart|day|decimal
+    | dense_rank|extract|filter|first_value|floor|format|getdate|greatest
+    | group|group_concat|hour|ifnull|iif|initcap|isnull|json_extract|julianday
+    | lag|last_value|lead|least|left|len|length|lower|ltrim|max|min|minute|mod
+    | month|now|nth_value|ntile|nullif|numeric|percent_rank|percentile_cont
+    | percentile_disc|position|power|quarter|rank|replace|right|round|row_number
+    | rtrim|second|sign|split_part|sqrt|stddev|strftime|string_agg|substr
+    | substring|sum|timestampdiff|to_char|to_date|total|trim|trunc|truncate
+    | upper|varchar|variance|week|year
+  )\s*\(
+)*
+[^(]*$'''
+[tool.args_not_match]
+query = '''(?isx)
+  ;\s*\S | -- | /\* | \#                   # a second statement, or a comment
+| \binto\b
+| \bfor\s+(?:update|share|key\s+share|no\s+key\s+update)\b
+| \.\s+\w+\s*\(                            # schema-qualified function call
+| u&"                                      # escaped identifier
+| \b(?:pg_shadow|pg_authid|pg_user_mappings?|pg_hba_file_rules)\b
+| \bmysql\s*\.\s*\W?(?:user|global_priv)\b
+| \bsys\s*\.\s*\W?(?:sql_logins|syslogins|user\$)
+  # Columns that usually hold credentials. SELECT * still returns them.
+| (?:password|passwd|pwd)_?(?:hash|salt|digest) | (?:totp|mfa|otp|client)_secret
+| \b(?:api|private|secret)_key\b
+'''
 
 [[tool]]
 name = "run_sql"
@@ -50,12 +146,27 @@ action = "sql_write"
 name = "write_file"
 category = "write_data"
 resource_arg = "path"
+args_match = { path = "\\S" }
 
 [[tool]]
 name = "delete_*"
 category = "write_data"
 
 # --- Side effects ----------------------------------------------------------
+
+# Text that looks like it contains a secret; the example policy sends it to
+# step-up.
+[[tool]]
+name = "send_email"
+category = "send_message"
+action = "send_secret"
+resource_arg = "to"
+[tool.args_match]
+body = '''(?ix)
+  \b(?:password|passwd|passphrase|api[_\x20-]?key|secret(?:[_\x20-]?key)?|access[_\x20-]?token)\b
+  (?:\s+(?:is|was))?\s*[:=]\s*\S
+| -----BEGIN\x20[A-Z\x20]*PRIVATE\x20KEY
+'''
 
 [[tool]]
 name = "send_email"
